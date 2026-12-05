@@ -746,6 +746,55 @@ def test_a_gateways_stream_comes_through_with_a_complete_usage(agentd):
     assert done["input_tokens_details"] == {"cached_tokens": 0} and done["output_tokens_details"] == {"reasoning_tokens": 0}
 
 
+def test_a_system_message_in_the_middle_is_folded_into_instructions(agentd):
+    """Codex after a context compaction rebuilds its history with the developer spec mid-list; Qwen's template (via
+    llama.cpp) answers such a request with HTTP 500 "System message must be at the beginning", and Codex masks it as
+    "experiencing high demand". The proxy must hand the gateway a leading system message instead."""
+    body = {"model": "m", "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]},
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "spec"}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "more"}]},
+    ]}
+    fixed = agentd.module.fold_system_into_instructions(body)
+    assert [i["role"] for i in fixed["input"]] == ["user", "user"]
+    assert fixed["instructions"] == "spec"
+    assert "input" in body and len(body["input"]) == 3  # the caller's body is not mutated
+
+
+def test_existing_instructions_are_kept_ahead_of_the_hoisted_text(agentd):
+    fixed = agentd.module.fold_system_into_instructions({"instructions": "base", "input": [
+        {"role": "user", "content": "go"}, {"role": "system", "content": "extra"}]})
+    assert fixed["instructions"] == "base\n\nextra"
+
+
+def test_a_system_item_without_text_stays_as_an_ordinary_message(agentd):
+    fixed = agentd.module.fold_system_into_instructions({"input": [
+        {"role": "user", "content": "go"}, {"role": "developer", "content": [{"type": "input_image", "image_url": "x"}]}]})
+    assert [i["role"] for i in fixed["input"]] == ["user", "user"] and "instructions" not in fixed
+
+
+def test_a_body_without_stray_system_messages_is_left_alone(agentd):
+    body = {"model": "m", "input": [{"role": "user", "content": "go"}]}
+    assert agentd.module.fold_system_into_instructions(body) is body
+
+
+def test_the_gateway_receives_the_folded_body(agentd):
+    seen: list = []
+    upstream = run_upstream(["data: [DONE]", ""], seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
+        body = {"model": "m", "input": [
+            {"type": "message", "role": "user", "content": "go"},
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "spec"}]},
+        ]}
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json=body, timeout=20)
+    finally:
+        upstream.shutdown()
+    assert r.status_code == 200
+    sent = seen[0]["body"]
+    assert sent["instructions"] == "spec" and [i["role"] for i in sent["input"]] == ["user"]
+
+
 def test_a_gateway_turn_goes_through_the_proxy_and_the_route_is_dropped_with_the_process(agentd):
     report = agentd.report(normalize_responses=True)
     provider = next(a for a in report["argv"] if a.startswith("model_providers.oreshnik="))

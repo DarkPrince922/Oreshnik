@@ -1227,6 +1227,53 @@ def fix_sse_line(line: str) -> str:
     return "data: " + json.dumps(event, ensure_ascii=False, separators=(",", ":"))
 
 
+def _input_item_text(item: dict) -> str:
+    """The text of a Responses `input` message item, whichever shape its `content` came in."""
+    content = item.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str))
+    return ""
+
+
+def fold_system_into_instructions(body: dict) -> dict:
+    """Every `system`/`developer` item of `input` -> the request's `instructions`.
+
+    llama.cpp turns `instructions` into the single leading system message and gives the rest of `input` to the model's Jinja
+    chat template. Qwen's template refuses a system/developer message anywhere but first ("System message must be at the
+    beginning"), and Codex after a context compaction rebuilds its history with the developer specification in the middle:
+    every request then gets HTTP 500, which Codex shows as its fake "experiencing high demand" warning. Instructions are
+    where those items belong anyway — the converter puts them ahead of the conversation.
+    """
+    items = body.get("input")
+    if not isinstance(items, list):
+        return body
+    kept: list = []
+    hoisted: list[str] = []
+    changed = False
+    for item in items:
+        role = item.get("role") if isinstance(item, dict) else None
+        if role not in ("system", "developer"):
+            kept.append(item)
+            continue
+        text = _input_item_text(item)
+        if text:
+            hoisted.append(text)
+        else:  # non-text content: keep it in the conversation, just not as a system message
+            kept.append({**item, "role": "user"})
+        changed = True
+    if not changed:
+        return body
+    body = dict(body)
+    body["input"] = kept
+    if hoisted:
+        instructions = body.get("instructions")
+        parts = [instructions] if isinstance(instructions, str) and instructions else []
+        body["instructions"] = "\n\n".join(parts + hoisted)
+    return body
+
+
 @app.api_route("/compat/{token}/{path:path}", methods=["GET", "POST"])
 async def compat(token: str, path: str, request: Request) -> Response:
     conf = _compat.get(token)
@@ -1235,14 +1282,19 @@ async def compat(token: str, path: str, request: Request) -> Response:
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
     content = await request.body()
     mapping: dict[str, tuple[str, str]] = {}
-    if conf.flatten and content and "json" in request.headers.get("content-type", "json"):
+    if content and "json" in request.headers.get("content-type", "json"):
         try:
             body = json.loads(content)
         except ValueError:
             body = None
         if isinstance(body, dict):
-            body, mapping = toolfold.unfold_request(body)
-            content = json.dumps(body, ensure_ascii=False).encode()
+            fixed = fold_system_into_instructions(body)
+            if fixed is not body:
+                body = fixed
+                content = json.dumps(body, ensure_ascii=False).encode()
+            if conf.flatten:
+                body, mapping = toolfold.unfold_request(body)
+                content = json.dumps(body, ensure_ascii=False).encode()
     client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None))
     upstream_request = client.build_request(
         request.method, f"{conf.upstream}/{path}", params=request.query_params, headers=headers, content=content
