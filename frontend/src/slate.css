@@ -27,6 +27,14 @@
   --nav-muted: #a5b8cf;
   --nav-hover: #253953;
   --nav-active: #314967;
+  --nav-marker: #9fbce4;
+  --nav-icon: #a9bdd8;
+  --nav-icon-active: #e4efff;
+  --nav-action: #e4eefb;
+  --nav-action-text: #233d60;
+  --card-heading: #f5f8fc;
+  --list-border: #bacadd;
+  --card-shadow: #35486a0d;
   --radius: 9px;
   --control-radius: 6px;
   --font: system-ui, sans-serif;
@@ -39,6 +47,44 @@
   --main-padding: 36px 36px;
   --main-width: 1230px;
   --header-gap: 15px;
+}
+
+:root[data-theme="dark"] {
+  --scheme: dark;
+  --canvas: #111a28;
+  --surface: #192536;
+  --input: #142031;
+  --text: #ebf1fa;
+  --secondary: #bccbe0;
+  --muted: #9cafc8;
+  --border: #34445a;
+  --wash: #223247;
+  --tint: #253f5e;
+  --accent-border: #52749b;
+  --action: #3569aa;
+  --link: #9fc5ff;
+  --ok: #8ad9c6;
+  --warn: #efc58d;
+  --bad: #f1a2a9;
+  --ok-bg: #1d3836;
+  --warn-bg: #3a3229;
+  --bad-bg: #422d39;
+  --hover: 1.12;
+  --nav: #0c1421;
+  --nav-border: #29394f;
+  --nav-text: #b7c8df;
+  --nav-strong: #f0f5ff;
+  --nav-muted: #9cafc8;
+  --nav-hover: #19283c;
+  --nav-active: #243b58;
+  --nav-marker: #89b6f4;
+  --nav-icon: #9eb5d4;
+  --nav-icon-active: #d9e8ff;
+  --nav-action: #233854;
+  --nav-action-text: #e0edff;
+  --card-heading: #1e2d41;
+  --list-border: #3b506b;
+  --card-shadow: #050a1228;
 }
 
 :root { color-scheme: var(--scheme); }
@@ -104,10 +150,56 @@
 
 @media (min-width: 768px) { #root .app-sidebar.glass { width: 235px; } }
 #root .app-sidebar nav { padding-inline: 15px; }
-#root .app-sidebar > a { margin-inline: 15px; background: #e4eefb; color: #233d60; }
-#root .app-sidebar nav a[aria-current="page"] > div { box-shadow: inset 3px 0 #9fbce4; }
-#root .app-sidebar nav svg { color: #a9bdd8; }
-#root .app-sidebar nav a[aria-current="page"] svg { color: #e4efff; }
-#root .app-main .glass > h2:first-child { background: #f5f8fc; border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); }
-#root .app-main .glass:has(> ul) { border-color: #bacadd; }
-#root .app-main .glass { box-shadow: 0 1px 2px #35486a0d; }
+#root .app-sidebar > a { margin-inline: 15px; background: var(--nav-action); color: var(--nav-action-text); }
+#root .app-sidebar nav a[aria-current="page"] > div { box-shadow: inset 3px 0 var(--nav-marker); }
+#root .app-sidebar nav svg { color: var(--nav-icon); }
+#root .app-sidebar nav a[aria-current="page"] svg { color: var(--nav-icon-active); }
+#root .app-main .glass > h2:first-child { background: var(--card-heading); border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); }
+#root .app-main .glass:has(> ul) { border-color: var(--list-border); }
+#root .app-main .glass { box-shadow: 0 1px 2px var(--card-shadow); }
+
+#root .theme-toggle {
+  --switch-border: var(--border);
+  --switch-bg: var(--surface);
+  --switch-track: var(--wash);
+  --switch-fg: var(--text);
+  --switch-thumb: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border: 1px solid var(--switch-border);
+  border-radius: var(--control-radius);
+  background: var(--switch-bg);
+  color: var(--switch-fg);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+#root .app-sidebar .theme-toggle {
+  --switch-border: var(--nav-border);
+  --switch-bg: var(--nav);
+  --switch-track: var(--nav-hover);
+  --switch-fg: var(--nav-text);
+  --switch-thumb: var(--nav-muted);
+}
+.theme-switch {
+  position: relative;
+  width: 23px;
+  height: 13px;
+  border: 1px solid var(--switch-border);
+  border-radius: 999px;
+  background: var(--switch-track);
+}
+.theme-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--switch-thumb);
+}
+.theme-toggle[aria-checked="true"] .theme-switch { background: var(--action); }
+.theme-toggle[aria-checked="true"] .theme-switch::after { left: 12px; background: var(--action-text); }
