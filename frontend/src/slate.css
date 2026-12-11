@@ -203,3 +203,25 @@
 }
 .theme-toggle[aria-checked="true"] .theme-switch { background: var(--action); }
 .theme-toggle[aria-checked="true"] .theme-switch::after { left: 12px; background: var(--action-text); }
+
+.model-wait-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--link);
+}
+.model-wait-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .model-wait-dots i { animation: model-wait-pulse 1.2s ease-in-out infinite; }
+  .model-wait-dots i:nth-child(2) { animation-delay: 160ms; }
+  .model-wait-dots i:nth-child(3) { animation-delay: 320ms; }
+}
+@keyframes model-wait-pulse {
+  0%, 70%, 100% { opacity: .38; }
+  30% { opacity: 1; }
+}

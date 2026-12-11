@@ -378,7 +378,12 @@ function Chat({
             </div>
           );
         })}
-        {running && !lastStepRunning(feed) && !turnFinished(feed) && !waiting && <Spinner className="ml-10 h-3.5 w-3.5" />}
+        {running && !lastStepRunning(feed) && !turnFinished(feed) && !waiting && (
+          <div role="status" className="ml-10 flex items-center gap-2 py-1 text-[13px] text-slate-500">
+            <span className="model-wait-dots" aria-hidden="true"><i /><i /><i /></span>
+            Ждём ответ модели…
+          </div>
+        )}
       </div>
 
       <form onSubmit={send} className="border-t border-white/5 px-4 pb-4 pt-2">
