@@ -1093,3 +1093,66 @@ def test_a_refusal_shown_only_as_a_feed_item_still_triggers_the_retry(client, mo
     with SessionLocal() as db:
         s = db.get(AgentSession, sid)
         assert s.functions_only and s.last_error is None
+
+
+def test_switch_models_from_vast_to_responses_gateway_and_back(client, wired, monkeypatch):
+    monkeypatch.setattr(settings, "agent_response_fix", False)
+    user, headers = op_user(client)
+    qwen = custom_gateway(user.id, "Vast.ai")
+    fable = custom_gateway(user.id, "Fable")
+    with SessionLocal() as db:
+        profile = db.get(LLMProfile, qwen.id)
+        profile.codex_only = True
+        profile.base_url = "http://vast.internal/v1"
+        profile.model = "qwen"
+        profile = db.get(LLMProfile, fable.id)
+        profile.base_url = "http://fable.internal/v1"
+        profile.models = ["fable"]
+        db.commit()
+
+    session_id = new_session(client, headers, qwen)["id"]
+    first = report(client, headers, session_id)
+    initial = wait_idle(session_id)
+    path = f"/api/agent/sessions/{session_id}/model"
+    assert first["seen"]["model"] == "qwen" and first["seen"]["effort"] == "xhigh"
+    assert client.put(path, headers=headers, json={"llm_profile_id": fable.id, "llm_model": "unknown"}).status_code == 422
+    assert client.put(path, headers=headers, json={"llm_profile_id": fable.id, "llm_model": "fable"}).json()["llm_model"] == "fable"
+    second = report(client, headers, session_id)
+    after = wait_idle(session_id)
+    assert second["seen"]["model"] == "fable" and second["seen"]["method"] == "thread/resume"
+    assert second["seen"].get("effort") is None
+    assert second["pid"] != first["pid"]
+    assert any("http://fable.internal/v1" in arg for arg in second["argv"])
+    assert initial.thread_id == after.thread_id
+    assert initial.key == after.key
+    assert "model.changed" in kinds_of(session_id)
+
+    back = client.put(path, headers=headers, json={"llm_profile_id": qwen.id}).json()
+    assert back["reasoning_effort"] == "xhigh" and back["context_window"] == 256_000
+    third = report(client, headers, session_id)
+    assert third["seen"]["model"] == "qwen" and third["seen"]["method"] == "thread/resume"
+    assert wait_idle(session_id).thread_id == initial.thread_id
+
+
+def test_switch_rejects_busy_session_and_foreign_profile_and_keeps_missing_thread(client, wired):
+    user, headers = op_user(client)
+    foreign = make_user("other@example.com")
+    old = openai_profile(user.id)
+    new = custom_gateway(user.id)
+    session_id = new_session(client, headers, old)["id"]
+    path = f"/api/agent/sessions/{session_id}/model"
+    assert client.put(path, headers=headers, json={"llm_profile_id": openai_profile(foreign.id).id}).status_code == 404
+    with SessionLocal() as db:
+        session = db.get(AgentSession, session_id)
+        session.status = AgentSessionStatus.running
+        session.thread_id = "gone-thread"
+        db.commit()
+    assert client.put(path, headers=headers, json={"llm_profile_id": new.id}).status_code == 409
+    with SessionLocal() as db:
+        db.get(AgentSession, session_id).status = AgentSessionStatus.idle
+        db.commit()
+    assert client.put(path, headers=headers, json={"llm_profile_id": new.id}).status_code == 200
+    assert send(client, headers, session_id, "continue here").status_code == 202
+    after = wait_idle(session_id)
+    assert after.thread_id == "gone-thread"
+    assert "не смог возобновить историю" in after.last_error

@@ -241,6 +241,9 @@ export function buildFeed(events: AgentEvent[], live: Record<string, Obj> = {}):
       case "mcp.status":
         put(`m${event.seq}`, { type: "notice", key: `m${event.seq}`, tone: "warn", text: `MCP-сервер ${str(p.name)} не запустился — агент работает без него${p.error ? `: ${str(p.error)}` : ""}` });
         break;
+      case "model.changed":
+        put(`model${event.seq}`, { type: "notice", key: `model${event.seq}`, tone: "info", text: str(p.message) });
+        break;
       case "turn.notice":
         put(`n${event.seq}`, { type: "notice", key: `n${event.seq}`, tone: "warn", text: str(p.message) });
         break;

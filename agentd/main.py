@@ -135,6 +135,7 @@ class Turn(BaseModel):
     action: Literal["message", "compact", "shell", "review", "revert", "goal", "goal_clear"] = "message"
     prompt: str = Field(default="", max_length=100_000)     # the message, or the shell command
     thread_id: str | None = None
+    require_existing_thread: bool = False
     model: str
     context_window: int | None = Field(default=None, gt=0)
     base_url: str = Field(max_length=500)
@@ -461,9 +462,9 @@ def mcp_env(servers: list[McpIn]) -> dict[str, str]:
 
 
 def fingerprint(turn: Turn) -> str:
-    """What cannot change under a running process: the endpoint, the key and the tool set. A change restarts it. (Not the system prompt:
+    """Process settings include the endpoint, key, model and tools. A change restarts it. (Not the system prompt:
     a thread that exists keeps the one it was started with, however often the process is restarted.)"""
-    raw = json.dumps([turn.base_url, turn.api_key, turn.context_window, turn.function_tools_only, turn.normalize_responses, turn.web_search, turn.goals,
+    raw = json.dumps([turn.base_url, turn.api_key, turn.model, turn.context_window, turn.function_tools_only, turn.normalize_responses, turn.web_search, turn.goals,
                       turn.skills_digest, [m.model_dump() for m in turn.mcp_servers]])
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -498,7 +499,8 @@ async def ensure_server(session: Session, turn: Turn) -> None:
     sync_skills(session, turn)
     await init_git(session)
     fp = fingerprint(turn)
-    if session.server is not None and session.server.alive and session.fingerprint == fp:
+    thread_matches = not turn.require_existing_thread or session.thread_id == turn.thread_id
+    if session.server is not None and session.server.alive and session.fingerprint == fp and thread_matches:
         return
     await _stop_server(session)
     await _make_room()
@@ -524,13 +526,15 @@ async def ensure_server(session: Session, turn: Turn) -> None:
         await server.request("initialize", {"clientInfo": {"name": "oreshnik", "title": "Oreshnik", "version": "1"}}, timeout=30)
         server.notify("initialized")
         params: dict[str, Any] = {"cwd": str(session.workdir), "approvalPolicy": approval_policy(turn), "sandbox": "danger-full-access", "model": turn.model}
-        thread_id = session.thread_id or turn.thread_id
+        thread_id = turn.thread_id if turn.require_existing_thread else session.thread_id or turn.thread_id
         result = None
         session.thread_new = False
         if thread_id:
             try:
                 result = await server.request("thread/resume", {"threadId": thread_id, **params}, timeout=60)
-            except RpcError:
+            except RpcError as exc:
+                if turn.require_existing_thread:
+                    raise HTTPException(409, "Codex не смог возобновить историю этой сессии после смены модели") from exc
                 result = None  # the thread's files are gone (the container was rebuilt): start over rather than refuse to answer
         if result is None:
             # Only a NEW thread takes developer instructions (checked with the real Codex: on `thread/resume` they are ignored).

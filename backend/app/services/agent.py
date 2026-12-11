@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 
 import httpx
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -255,13 +255,13 @@ def stream_turn(
     approval_mode: str = "auto", review_target: dict | None = None, revert_before: str | None = None, applied_instructions: str | None = None,
     web_search: str = "auto", goals: bool = False, goal_budget: int | None = None, skills: list[dict] | None = None, skills_digest: str = "",
     mcp_servers: list[dict] | None = None, listener_token: str | None = None, panel_url: str | None = None,
-    context_window: int | None = None,
+    context_window: int | None = None, require_existing_thread: bool = False,
 ) -> Iterator[dict]:
     """The agent's events for one action, as dicts. Ends with agentd's own `{"type": "agentd.exit", ...}` line."""
     body = {
         "session_key": key, "action": action, "prompt": prompt, "thread_id": thread_id, "model": model, "base_url": base_url,
         "api_key": api_key, "timeout_seconds": settings.agent_turn_timeout_seconds,
-        "context_window": context_window,
+        "context_window": context_window, "require_existing_thread": require_existing_thread,
         "function_tools_only": function_tools_only, "normalize_responses": normalize_responses,
         "instructions": instructions, "applied_instructions": applied_instructions, "effort": effort, "approval_mode": approval_mode,
         "review_target": review_target, "revert_before": revert_before,
@@ -344,6 +344,9 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
         if session is None:
             return
         key, thread_id, chosen_model = session.key, session.thread_id, session.llm_model
+        require_existing_thread = bool(thread_id and db.scalar(
+            select(AgentEvent.id).where(AgentEvent.session_id == session_id, AgentEvent.kind == "model.changed").limit(1)
+        ))
         user_id = session.user_id
         from app.models.persona import Persona
 
@@ -395,7 +398,7 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
             refused = False
             for event in stream_turn(
                 key=key, prompt=prompt, thread_id=thread_id, base_url=base_url, model=model, api_key=api_key, action=action,
-                context_window=context_window,
+                context_window=context_window, require_existing_thread=require_existing_thread,
                 function_tools_only=only_functions, normalize_responses=normalize_responses(profile),
                 instructions=instructions, applied_instructions=applied_instructions, effort=effort, approval_mode=approval_mode,
                 review_target=extra.get("review_target"), revert_before=extra.get("revert_before"),

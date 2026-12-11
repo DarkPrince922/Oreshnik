@@ -28,7 +28,7 @@ from app.models.scan import Finding, Scan
 from app.models.user import Role, User
 from app.schemas.agent import (
     AgentAction, AgentApproval, AgentClone, AgentEventOut, AgentFromScan, AgentFromScanOut, AgentListenerOpen, AgentListenerOut,
-    AgentListenerRange, AgentMessage, AgentSessionCreate, AgentSessionOut, AgentSessionUpdate,
+    AgentListenerRange, AgentMessage, AgentModelChange, AgentSessionCreate, AgentSessionOut, AgentSessionUpdate,
 )
 from app.api.personas import pick_for_session
 from app.services import agent as agent_service
@@ -108,7 +108,7 @@ def _claim(db: Session, session: AgentSession) -> None:
 
 def _check_profile_alive(db: Session, user: User, session: AgentSession) -> None:
     if session.llm_profile_id is None:
-        raise HTTPException(422, "Профиль LLM удалён: создайте новую сессию")
+        raise HTTPException(422, "Профиль LLM удалён: выберите другую модель в этой сессии")
     _usable_profile(db, user, session.llm_profile_id)
 
 
@@ -170,6 +170,43 @@ def update_session(session_id: int, body: AgentSessionUpdate, user: User = Depen
         session.approval_mode = body.approval_mode
     if body.web_search is not None:
         session.web_search = body.web_search
+    db.commit()
+    db.refresh(session)
+    return _out(db, session)
+
+
+@router.put("/sessions/{session_id}/model", response_model=AgentSessionOut)
+def change_model(
+    session_id: int, body: AgentModelChange, user: User = Depends(require_operator),
+    db: Session = Depends(get_db),
+) -> AgentSessionOut:
+    _require_enabled()
+    session = db.scalar(select(AgentSession).where(
+        AgentSession.id == session_id, AgentSession.user_id == user.id,
+    ).with_for_update(of=AgentSession))
+    if session is None:
+        raise HTTPException(404, "Сессия не найдена")
+    if session.status == AgentSessionStatus.running:
+        raise HTTPException(409, "Дождитесь завершения хода, чтобы сменить модель")
+    profile = _usable_profile(db, user, body.llm_profile_id, body.llm_model)
+    selected_model = body.llm_model or None
+    if session.llm_profile_id == profile.id and session.llm_model == selected_model:
+        return _out(db, session)
+
+    if session.llm_profile_id != profile.id:
+        session.reasoning_effort = vast.REASONING_EFFORT if profile.codex_only else None
+    session.llm_profile_id = profile.id
+    session.llm_model = selected_model
+    session.functions_only = False
+    session.context_used = None
+    session.context_window = vast.CONTEXT_TOKENS if profile.codex_only else None
+    session.context_window_known = profile.codex_only
+    model = selected_model or profile.model
+    if agent_service.append_event(db, session.id, "model.changed", {
+        "message": f"Модель для следующих ходов: {profile.name} · {model}",
+    }) is None:
+        db.rollback()
+        raise HTTPException(409, "История сессии заполнена: начните новую")
     db.commit()
     db.refresh(session)
     return _out(db, session)

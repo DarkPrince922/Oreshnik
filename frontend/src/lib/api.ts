@@ -625,6 +625,8 @@ export const getAgentHealth = async () => (await api.get<{ ok: boolean; detail: 
 export const listAgentSessions = async () => (await api.get<AgentSession[]>(A)).data;
 export const createAgentSession = async (body: AgentSessionInput) => (await api.post<AgentSession>(A, body)).data;
 export const getAgentSession = async (id: number) => (await api.get<AgentSession>(`${A}/${id}`)).data;
+export const changeAgentModel = async (id: number, profileId: number, model: string | null) =>
+  (await api.put<AgentSession>(`${A}/${id}/model`, { llm_profile_id: profileId, llm_model: model })).data;
 export const updateAgentSession = async (id: number, body: AgentSettingsInput) => (await api.patch<AgentSession>(`${A}/${id}`, body)).data;
 export const deleteAgentSession = async (id: number) => {
   await api.delete(`${A}/${id}`);

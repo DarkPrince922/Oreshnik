@@ -80,6 +80,11 @@ class AgentSessionUpdate(BaseModel):
         return None if v is None else _check_web(v)
 
 
+class AgentModelChange(BaseModel):
+    llm_profile_id: int = Field(gt=0)
+    llm_model: str | None = Field(default=None, max_length=200)
+
+
 class AgentMessage(BaseModel):
     text: str = Field(min_length=1, max_length=50_000)
 
