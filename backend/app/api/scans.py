@@ -406,6 +406,8 @@ def list_scans(
     active: bool | None = Query(default=None, description="true: queued/running/cancelling only; false: finished only"),
     q: str | None = Query(default=None, max_length=200, description="a part of a target, or a scan number"),
     owner: str | None = Query(default=None, pattern="^(mine|others)$", description="mine: the caller's own scans; others: everybody else's (of those the caller may see)"),
+    critical_only: bool = False,
+    sort: Literal["recent", "critical"] = "recent",
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(get_current_user),
@@ -426,6 +428,9 @@ def list_scans(
         match = cast(Scan.targets, String).ilike(pattern, escape="\\")
         number = text.lstrip("#")
         scope.append(or_(match, Scan.id == int(number)) if number.isdigit() and len(number) <= 9 else match)
+    critical = select(Finding.id).where(Finding.scan_id == Scan.id, Finding.severity == "critical")
+    if critical_only:
+        scope.append(critical.exists())
     by_status = dict(db.execute(select(Scan.status, func.count()).where(*scope).group_by(Scan.status)).all())
 
     where = list(scope)
@@ -434,7 +439,11 @@ def list_scans(
     if active is not None:
         where.append(Scan.status.in_(ACTIVE_STATUSES) if active else Scan.status.in_(FINAL_STATUSES))
     total = db.scalar(select(func.count()).select_from(Scan).where(*where))
-    scans = db.scalars(select(Scan).where(*where).order_by(Scan.id.desc()).limit(limit).offset(offset)).all()
+    order = [Scan.id.desc()]
+    if sort == "critical":
+        critical_count = critical.with_only_columns(func.count(Finding.id)).scalar_subquery()
+        order.insert(0, critical_count.desc())
+    scans = db.scalars(select(Scan).where(*where).order_by(*order).limit(limit).offset(offset)).all()
     ids = [s.id for s in scans]
     counts, children = _severity_counts(db, ids), _continuations(db, user, ids)
     names = _schedule_names(db, list(scans))

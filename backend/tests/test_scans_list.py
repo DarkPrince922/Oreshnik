@@ -79,3 +79,24 @@ def test_an_admin_can_split_the_list_into_own_and_everybody_elses(client, admin,
     # an operator never sees anybody else's, whatever is asked for
     assert ls(client, operator, owner="others")["total"] == 0 and ls(client, operator, owner="mine")["total"] == 6
     assert client.get("/api/scans", headers=admin, params={"owner": "everyone"}).status_code == 422
+
+
+def test_critical_filter_and_sort_apply_before_pagination(client, admin, operator, mock_runner):
+    from app.core.db import SessionLocal
+    from app.models import Finding
+
+    scans = seed(client, operator, mock_runner)
+    foreign = make_scan(me(client, admin), mock_runner.id, status=ScanStatus.vulns_found)
+    with SessionLocal() as db:
+        for index, (scan, severity) in enumerate((
+            (scans["vuln"], "critical"), (scans["vuln"], "critical"),
+            (scans["fail"], "critical"), (scans["odd"], "high"), (foreign, "critical"),
+        )):
+            db.add(Finding(scan_id=scan.id, severity=severity, title="Запись отчёта", vuln_id=f"finding-{index}", data={}))
+        db.commit()
+
+    first = ls(client, operator, active=False, critical_only=True, sort="critical", limit=1)
+    assert first["total"] == 2
+    assert ids(first) == [scans["vuln"].id]
+    assert ids(ls(client, operator, active=False, critical_only=True, sort="critical", limit=1, offset=1)) == [scans["fail"].id]
+    assert ids(ls(client, operator, active=False, sort="critical")) == [scans["vuln"].id, scans["fail"].id, scans["odd"].id]

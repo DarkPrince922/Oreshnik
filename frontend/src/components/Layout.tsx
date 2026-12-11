@@ -243,7 +243,7 @@ export default function Layout() {
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
-      <aside className="glass flex shrink-0 flex-col border-0 border-white/5 md:sticky md:top-0 md:h-screen md:w-64 md:border-r">
+      <aside className="app-sidebar glass flex shrink-0 flex-col border-0 border-white/5 md:sticky md:top-0 md:h-screen md:w-64 md:border-r">
         <div className="flex items-center gap-3 px-5 py-5">
           <Logo size={34} />
           <div>
@@ -327,7 +327,7 @@ export default function Layout() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 px-5 py-8 md:px-8 md:py-10 xl:px-10 2xl:px-12">
+      <main className="app-main min-w-0 flex-1 px-5 py-8 md:px-8 md:py-10 xl:px-10 2xl:px-12">
         <motion.div
           key={location.pathname}
           initial={{ opacity: 0, y: 12 }}

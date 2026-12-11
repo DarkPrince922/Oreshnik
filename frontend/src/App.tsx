@@ -1,6 +1,5 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 
-import AnimatedBackground from "./components/AnimatedBackground";
 import ConfirmHost from "./components/ConfirmHost";
 import Layout from "./components/Layout";
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -26,7 +25,6 @@ export default function App() {
   return (
     <AuthProvider>
       <div className="relative min-h-screen">
-        <AnimatedBackground />
         <ConfirmHost />
         <Routes>
           <Route path="/login" element={<Login />} />
