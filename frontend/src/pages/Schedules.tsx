@@ -403,7 +403,7 @@ export default function Schedules() {
   useEffect(() => {
     void load();
     listRunners().then(setRunners).catch(() => undefined);
-    listProfiles().then(setProfiles).catch(() => undefined);
+    listProfiles(true).then(setProfiles).catch(() => undefined);
   }, [load]);
 
   // "In 5 minutes" and the next-run time drift; refresh now and then.

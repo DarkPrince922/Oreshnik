@@ -16,6 +16,7 @@ from app.models.scan import (
     ScanMode,
     ScanStatus,
 )
+from app.models.vast import VastAccount, VastDeployment
 from app.models.user import Role, User
 
 __all__ = [

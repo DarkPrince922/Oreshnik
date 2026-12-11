@@ -98,7 +98,7 @@ def resolve_request(
 
     profile: LLMProfile | None = None
     if llm_profile_id is not None:
-        profile = db.scalar(select(LLMProfile).where(LLMProfile.id == llm_profile_id, LLMProfile.user_id == user.id))
+        profile = db.scalar(select(LLMProfile).where(LLMProfile.id == llm_profile_id, LLMProfile.user_id == user.id, LLMProfile.codex_only.is_(False)))
         if profile is None:
             raise ScanRequestError(404, "LLM-профиль не найден")
     elif runner.kind != RunnerKind.mock:

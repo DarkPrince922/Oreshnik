@@ -136,6 +136,7 @@ class Turn(BaseModel):
     prompt: str = Field(default="", max_length=100_000)     # the message, or the shell command
     thread_id: str | None = None
     model: str
+    context_window: int | None = Field(default=None, gt=0)
     base_url: str = Field(max_length=500)
     api_key: str = Field(min_length=1, max_length=2000)
     timeout_seconds: int = Field(default=1800, ge=10, le=24 * 3600)
@@ -403,6 +404,8 @@ def spawn_argv(turn: Turn, base_url: str) -> list[str]:
         raise HTTPException(422, "bad model")
     provider = "{ name = \"Oreshnik\", base_url = " + toml_string(base_url) + f", env_key = \"{KEY_ENV}\", wire_api = \"responses\" }}"
     argv = [CODEX_BIN, "app-server", "-c", f"model={toml_string(turn.model)}", "-c", 'model_provider="oreshnik"', "-c", f"model_providers.oreshnik={provider}"]
+    if turn.context_window is not None:
+        argv += ["-c", f"model_context_window={turn.context_window}"]
     # Checked with the real Codex 0.169 against a request-logging endpoint: by default it sends function tools plus a `web_search`
     # tool and a `namespace` tool (multi_agent_v1); without those only `function` tools are left (exec_command, write_stdin, view_image…).
     if turn.web_search == "off" or (turn.web_search == "auto" and turn.function_tools_only):
@@ -460,7 +463,7 @@ def mcp_env(servers: list[McpIn]) -> dict[str, str]:
 def fingerprint(turn: Turn) -> str:
     """What cannot change under a running process: the endpoint, the key and the tool set. A change restarts it. (Not the system prompt:
     a thread that exists keeps the one it was started with, however often the process is restarted.)"""
-    raw = json.dumps([turn.base_url, turn.api_key, turn.function_tools_only, turn.normalize_responses, turn.web_search, turn.goals,
+    raw = json.dumps([turn.base_url, turn.api_key, turn.context_window, turn.function_tools_only, turn.normalize_responses, turn.web_search, turn.goals,
                       turn.skills_digest, [m.model_dump() for m in turn.mcp_servers]])
     return hashlib.sha256(raw.encode()).hexdigest()
 

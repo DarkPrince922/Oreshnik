@@ -39,7 +39,7 @@ export default function NewScan() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([listRunners(), listProfiles()])
+    Promise.all([listRunners(), listProfiles(true)])
       .then(([r, p]) => {
         if (!alive) return;
         setRunners(r);

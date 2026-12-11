@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Enum, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, Enum, ForeignKey, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -34,6 +34,7 @@ class LLMProfile(Base):
     # Every model the provider served when «Загрузить модели» was last run (and the one typed in by hand): what a scan may pick from.
     # `model` above stays the profile's default; it is always selectable even if it is not in this list.
     models: Mapped[list[str]] = mapped_column(JSON, default=list)
+    codex_only: Mapped[bool] = mapped_column(default=False, server_default=false())
     base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     api_key_enc: Mapped[str] = mapped_column(Text)
     api_key_hint: Mapped[str] = mapped_column(String(16))

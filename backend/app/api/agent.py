@@ -32,7 +32,7 @@ from app.schemas.agent import (
 )
 from app.api.personas import pick_for_session
 from app.services import agent as agent_service
-from app.services import agent_listener
+from app.services import agent_listener, vast
 from app.services.agent import AgentError
 from app.services.llm import validate_model
 from app.services.scan_files import find_run_dir, scan_dir
@@ -129,7 +129,9 @@ def _new_session(db: Session, user: User, profile: LLMProfile, body: AgentSessio
         raise HTTPException(status.HTTP_409_CONFLICT, f"Не больше {settings.max_agent_sessions_per_user} сессий: удалите ненужные")
     session = AgentSession(
         user_id=user.id, title=title or body.title.strip() or NEW_TITLE, llm_profile_id=profile.id, llm_model=validate_model(profile, body.llm_model),
-        instructions=(body.instructions or "").strip() or None, reasoning_effort=body.reasoning_effort, approval_mode=body.approval_mode,
+        instructions=(body.instructions or "").strip() or None, approval_mode=body.approval_mode,
+        reasoning_effort=body.reasoning_effort or (vast.REASONING_EFFORT if profile.codex_only else None),
+        context_window=vast.CONTEXT_TOKENS if profile.codex_only else None,
         persona_id=(lambda p: p.id if p else None)(pick_for_session(db, user, body.persona_id, "code", "persona_id" not in body.model_fields_set)),
         web_search=body.web_search,
     )

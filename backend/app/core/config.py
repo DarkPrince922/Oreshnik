@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     admin_email: str = "admin@oreshnik.dev"
     admin_password: str = ""
 
+    vast_relay_base: str = "http://backend:8000"
+
     # Login throttling (failed attempts per email+IP within the window)
     login_max_failures: int = 10
     login_window_seconds: int = 900

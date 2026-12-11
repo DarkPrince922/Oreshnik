@@ -6,12 +6,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.api import agent, agent_server, app_settings, attention, auth, costs, health, llm_profiles, ops, mcp, personas, runners, skills, scans, schedules, users
+from app.api import agent, agent_server, app_settings, attention, auth, costs, health, llm_profiles, ops, mcp, personas, runners, skills, scans, schedules, users, vast
 from app.bootstrap import run_bootstrap
 from app.core.config import settings
 from app.core import runtime_settings
 from app.core.db import SessionLocal
-from app.services import agent_listener
+from app.services import agent_listener, vast as vast_service
 
 log = logging.getLogger("oreshnik")
 
@@ -45,10 +45,12 @@ async def lifespan(_: FastAPI):
         # problem is visible instead of crash-looping.
         log.exception("Bootstrap failed (have migrations been applied?)")
     sweep = asyncio.create_task(agent_listener.sweep_loop())
+    provisioning = asyncio.create_task(vast_service.watch())
     try:
         yield
     finally:
         sweep.cancel()
+        provisioning.cancel()
         await agent_listener.close_all()  # nothing is left listening on the host past this process's life
 
 
@@ -83,6 +85,7 @@ app.include_router(mcp.router)
 app.include_router(agent_server.router)
 app.include_router(app_settings.router)
 app.include_router(attention.router)
+app.include_router(vast.router)
 
 
 @app.get("/")

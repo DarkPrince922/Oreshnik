@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.core.crypto import decrypt
 from app.models.agent import AgentEvent, AgentLive, AgentSession, AgentSessionStatus
 from app.models.llm_profile import LLMProfile, Provider
+from app.services import vast
 
 log = logging.getLogger("oreshnik.agent")
 
@@ -69,7 +70,7 @@ def function_tools_only(profile: LLMProfile) -> bool:
     does not answers "This endpoint supports function tools only", and `run_turn` then downgrades that one session for good and asks
     again. `AGENT_TOOLS` forces it: "functions" = always plain functions (a gateway known not to take the rest), "full" = always the
     full set with no auto-downgrade."""
-    return settings.agent_tools == "functions"
+    return profile.codex_only or settings.agent_tools == "functions"
 
 
 RETRYABLE_ACTIONS = ("message", "review", "compact", "goal")
@@ -254,11 +255,13 @@ def stream_turn(
     approval_mode: str = "auto", review_target: dict | None = None, revert_before: str | None = None, applied_instructions: str | None = None,
     web_search: str = "auto", goals: bool = False, goal_budget: int | None = None, skills: list[dict] | None = None, skills_digest: str = "",
     mcp_servers: list[dict] | None = None, listener_token: str | None = None, panel_url: str | None = None,
+    context_window: int | None = None,
 ) -> Iterator[dict]:
     """The agent's events for one action, as dicts. Ends with agentd's own `{"type": "agentd.exit", ...}` line."""
     body = {
         "session_key": key, "action": action, "prompt": prompt, "thread_id": thread_id, "model": model, "base_url": base_url,
         "api_key": api_key, "timeout_seconds": settings.agent_turn_timeout_seconds,
+        "context_window": context_window,
         "function_tools_only": function_tools_only, "normalize_responses": normalize_responses,
         "instructions": instructions, "applied_instructions": applied_instructions, "effort": effort, "approval_mode": approval_mode,
         "review_target": review_target, "revert_before": revert_before,
@@ -373,6 +376,9 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
             raise skills_error
         base_url, model = endpoint_for(profile, chosen_model)
         api_key = decrypt(profile.api_key_enc)
+        context_window = vast.CONTEXT_TOKENS if profile.codex_only else None
+        if profile.codex_only and effort is None:
+            effort = vast.REASONING_EFFORT
         # When self-listeners are on and a port range is configured, hand the agent a short-lived, session-scoped token so it can
         # open its own listener (reverse-shell catcher, webhook) without a manual UI step. Still bounded to this session and the range.
         listener_token = panel_url = None
@@ -389,6 +395,7 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
             refused = False
             for event in stream_turn(
                 key=key, prompt=prompt, thread_id=thread_id, base_url=base_url, model=model, api_key=api_key, action=action,
+                context_window=context_window,
                 function_tools_only=only_functions, normalize_responses=normalize_responses(profile),
                 instructions=instructions, applied_instructions=applied_instructions, effort=effort, approval_mode=approval_mode,
                 review_target=extra.get("review_target"), revert_before=extra.get("revert_before"),

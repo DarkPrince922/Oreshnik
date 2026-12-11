@@ -601,7 +601,7 @@ def ops_run(ops_run_id: int) -> str:
         runner_names = [h.runner_name for h in hosts]
         db.expunge_all()
 
-    if profile is None:
+    if profile is None or profile.codex_only:
         _ops_finish(ops_run_id, OpsRunStatus.failed, script_error="LLM-профиль удалён")
         _ops_fail_all_hosts(ops_run_id, "скрипт не был сгенерирован: LLM-профиль удалён")
         return "no_profile"

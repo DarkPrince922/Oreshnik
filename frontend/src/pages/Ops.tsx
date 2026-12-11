@@ -114,7 +114,7 @@ export default function Ops() {
 
   const reload = useCallback(async () => {
     try {
-      const [r, p, rn] = await Promise.all([listOpsRuns(), listProfiles(), listOpsTargetRunners()]);
+      const [r, p, rn] = await Promise.all([listOpsRuns(), listProfiles(true), listOpsTargetRunners()]);
       setRuns(r);
       setProfiles(p);
       setRunners(rn);

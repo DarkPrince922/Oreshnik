@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import VastLlmSettings from "../components/VastLlmSettings";
 import { Badge, Button, Card, ErrorNote, PageHeader, Spinner } from "../components/ui";
 import { errorMessage, getAppSettings, updateAppSettings, type AppSettingItem, type AppSettingsGroup } from "../lib/api";
 import { describeDefault, planSave, restartNote, toDraft, type Draft } from "../lib/settingsForm";
@@ -142,6 +143,7 @@ export default function Settings() {
         title="Настройки"
         subtitle="Рабочие параметры панели. Значение из .env — это значение по умолчанию; всё, что изменено здесь, главнее и действует без перезапуска"
       />
+      <VastLlmSettings />
       <ErrorNote message={error} />
       {saved && <p className="mb-4 text-sm text-signal-ok">{saved}</p>}
       {groups === null ? (

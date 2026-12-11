@@ -250,11 +250,11 @@ def continue_scan(
     # The key is personal: use one of YOUR profiles (the scan's own only if it is yours).
     profile: LLMProfile | None = None
     if body.llm_profile_id is not None:
-        profile = db.scalar(select(LLMProfile).where(LLMProfile.id == body.llm_profile_id, LLMProfile.user_id == user.id))
+        profile = db.scalar(select(LLMProfile).where(LLMProfile.id == body.llm_profile_id, LLMProfile.user_id == user.id, LLMProfile.codex_only.is_(False)))
         if profile is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "LLM-профиль не найден")
     elif runner.kind != RunnerKind.mock:
-        if scan.llm_profile is not None and scan.llm_profile.user_id == user.id:
+        if scan.llm_profile is not None and scan.llm_profile.user_id == user.id and not scan.llm_profile.codex_only:
             profile = scan.llm_profile
         else:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Выберите свой LLM-профиль")

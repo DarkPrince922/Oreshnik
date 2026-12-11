@@ -103,13 +103,13 @@ def refresh_models(profile_id: int, user: User = Depends(require_operator), db: 
 
 @router.get("", response_model=list[LLMProfileOut])
 def list_profiles(
+    scan_compatible: bool = False,
     user: User = Depends(require_operator), db: Session = Depends(get_db)
 ) -> list[LLMProfile]:
-    return list(
-        db.scalars(
-            select(LLMProfile).where(LLMProfile.user_id == user.id).order_by(LLMProfile.id)
-        )
-    )
+    query = select(LLMProfile).where(LLMProfile.user_id == user.id).order_by(LLMProfile.id)
+    if scan_compatible:
+        query = query.where(LLMProfile.codex_only.is_(False))
+    return list(db.scalars(query))
 
 
 @router.post("", response_model=LLMProfileOut, status_code=status.HTTP_201_CREATED)
@@ -147,6 +147,8 @@ def update_profile(
     db: Session = Depends(get_db),
 ) -> LLMProfile:
     profile = _own_or_404(db, user, profile_id)
+    if profile.codex_only:
+        raise HTTPException(422, "Этот профиль управляется в настройках Vast.ai")
     sent = body.model_fields_set
 
     if body.name is not None:
@@ -178,5 +180,8 @@ def update_profile(
 def delete_profile(
     profile_id: int, user: User = Depends(require_operator), db: Session = Depends(get_db)
 ) -> None:
-    db.delete(_own_or_404(db, user, profile_id))
+    profile = _own_or_404(db, user, profile_id)
+    if profile.codex_only:
+        raise HTTPException(422, "Этот профиль управляется в настройках Vast.ai")
+    db.delete(profile)
     db.commit()

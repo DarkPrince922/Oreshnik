@@ -82,6 +82,7 @@ class LLMProfileOut(BaseModel):
     model: str
     base_url: str | None
     models: list[str] = []
+    codex_only: bool = False
     api_key_hint: str
     created_at: datetime
     updated_at: datetime

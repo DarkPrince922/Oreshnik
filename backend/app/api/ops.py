@@ -80,7 +80,7 @@ def targetable_runners(_: User = Depends(require_admin), db: Session = Depends(g
 
 @router.post("", response_model=OpsRunOut, status_code=status.HTTP_201_CREATED)
 def create_run(body: OpsRunCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)) -> OpsRunOut:
-    profile = db.scalar(select(LLMProfile).where(LLMProfile.id == body.llm_profile_id, LLMProfile.user_id == admin.id))
+    profile = db.scalar(select(LLMProfile).where(LLMProfile.id == body.llm_profile_id, LLMProfile.user_id == admin.id, LLMProfile.codex_only.is_(False)))
     if profile is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "LLM-профиль не найден")
     try:

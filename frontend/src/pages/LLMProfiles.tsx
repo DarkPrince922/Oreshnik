@@ -198,9 +198,9 @@ export default function LLMProfiles() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="truncate text-sm font-semibold text-white">{p.name}</h3>
-                    <p className="mt-0.5 truncate font-mono text-xs text-slate-500">{p.strix_model}</p>
+                    <p className="mt-0.5 truncate font-mono text-xs text-slate-500">{p.codex_only ? p.model : p.strix_model}</p>
                   </div>
-                  <Badge tone="accent">{presets.find((x) => x.provider === p.provider)?.label ?? p.provider}</Badge>
+                  <Badge tone="accent">{p.codex_only ? 'Vast.ai · Codex' : (presets.find((x) => x.provider === p.provider)?.label ?? p.provider)}</Badge>
                 </div>
                 <dl className="mt-4 space-y-1.5 text-xs">
                   <div className="flex justify-between gap-4">
@@ -218,7 +218,7 @@ export default function LLMProfiles() {
                     </div>
                   )}
                 </dl>
-                <div className="mt-5 flex gap-2 pt-1">
+                {!p.codex_only && <div className="mt-5 flex gap-2 pt-1">
                   <Button onClick={() => openEdit(p)} className="flex-1">Изменить</Button>
                   <Button
                     loading={refreshing === p.id}
@@ -228,7 +228,7 @@ export default function LLMProfiles() {
                     Обновить модели
                   </Button>
                   <Button variant="danger" loading={deleting === p.id} onClick={() => remove(p)}>Удалить</Button>
-                </div>
+                </div>}
               </Card>
             </motion.div>
           ))}

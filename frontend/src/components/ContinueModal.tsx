@@ -60,7 +60,7 @@ export default function ContinueModal({
     setBusy(false);
     if (!needsProfile) return;
     let alive = true;
-    listProfiles()
+    listProfiles(true)
       .then((list) => {
         if (!alive) return;
         setProfiles(list);

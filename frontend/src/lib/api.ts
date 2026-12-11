@@ -86,6 +86,7 @@ export interface User {
 }
 
 export interface LLMProfile {
+  codex_only?: boolean;
   id: number;
   name: string;
   provider: Provider;
@@ -235,7 +236,9 @@ export const updateUser = async (id: number, body: Partial<{ role: Role; is_acti
 export const deleteUser = (id: number) => api.delete(`/api/users/${id}`);
 
 export const listPresets = async () => (await api.get<ProviderPreset[]>("/api/llm-profiles/presets")).data;
-export const listProfiles = async () => (await api.get<LLMProfile[]>("/api/llm-profiles")).data;
+export const listProfiles = async (scanCompatible = false) => (await api.get<LLMProfile[]>("/api/llm-profiles", {
+  params: scanCompatible ? { scan_compatible: true } : undefined,
+})).data;
 /** "Загрузить модели": ask the provider what it serves. Either `api_key` (freshly typed,
  * not yet saved) or `profile_id` (reuse an existing profile's stored key) must be given. */
 export const fetchModels = async (body: {
