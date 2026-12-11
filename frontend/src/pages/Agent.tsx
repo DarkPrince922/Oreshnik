@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { FeedStep, type Answer } from "../components/agent/Feed";
 import FilesModal from "../components/agent/FilesModal";
 import GoalModal from "../components/agent/GoalModal";
+import ModelPicker from "../components/agent/ModelPicker";
 import { ArrowUpIcon, BranchIcon, CompressIcon, FolderIcon, PlusIcon, ReviewIcon, SlidersIcon, TargetIcon, TerminalIcon, UndoIcon } from "../components/agent/icons";
 import SessionList from "../components/agent/SessionList";
 import SessionStats from "../components/agent/SessionStats";
@@ -36,7 +37,7 @@ import {
   type LLMProfile,
   type Persona,
 } from "../lib/api";
-import { defaultChoice, modelToSend, resolveChoice, type Choice } from "../lib/modelChoice";
+import { defaultChoice, modelToSend, type Choice } from "../lib/modelChoice";
 import { useAgentStream } from "../lib/useAgentStream";
 import PersonaField from "../components/agent/PersonaField";
 import { defaultPersona } from "../lib/personas";
@@ -91,9 +92,6 @@ function Chat({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState(false);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [modelChoice, setModelChoice] = useState<Choice | null>(null);
-  const [modelError, setModelError] = useState<string | null>(null);
   const [modelSaving, setModelSaving] = useState(false);
   const [files, setFiles] = useState(false);
   const [goalOpen, setGoalOpen] = useState<string | null>(null); // the text to start the goal form with; null = closed
@@ -153,24 +151,12 @@ function Chat({
   }, [marks, onChanged]);
 
   const running = status === "running" || (state !== "live" && current.status === "running");
-  const sameModel = modelChoice?.profileId === current.llm_profile_id && modelChoice?.model === current.llm_model;
-  const openModel = () => {
-    setModelChoice(resolveChoice(profiles, current.llm_profile_id, current.llm_model));
-    setModelError(null);
-    setModelOpen(true);
-  };
-  const saveModel = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!modelChoice || sameModel || modelSaving || busy || running) return;
+  const saveModel = async (choice: Choice) => {
     setModelSaving(true);
-    setModelError(null);
     try {
-      const updated = await changeAgentModel(current.id, modelChoice.profileId, modelToSend(profiles, modelChoice));
+      const updated = await changeAgentModel(current.id, choice.profileId, modelToSend(profiles, choice));
       setCurrent(updated);
-      setModelOpen(false);
       onChanged();
-    } catch (err) {
-      setModelError(errorMessage(err));
     } finally {
       setModelSaving(false);
     }
@@ -466,35 +452,12 @@ function Chat({
           </Button>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Button type="button" className="max-w-full !px-2 !py-1 !text-xs" aria-label="Сменить модель"
-            disabled={running || busy || modelSaving} onClick={openModel}>
-            <span className="truncate">{[current.llm_profile_name, current.llm_model].filter(Boolean).join(" · ") || "Выбрать модель"}</span>
-            <span aria-hidden="true">▾</span>
-          </Button>
+          <ModelPicker profiles={profiles} profileId={current.llm_profile_id} profileName={current.llm_profile_name}
+            model={current.llm_model} disabled={running || busy} saving={modelSaving} onSelect={saveModel} />
         </div>
         <p className="mt-1.5 text-[11px] text-slate-500">Enter — отправить, Shift+Enter — новая строка{composer.kind === "shell" ? " · будет выполнено как команда, без участия модели" : ""}</p>
       </form>
 
-      <Modal open={modelOpen} onClose={() => { if (!modelSaving) setModelOpen(false); }} title="Сменить модель">
-        <form className="space-y-4" onSubmit={(e) => void saveModel(e)}>
-          {profiles.length > 0 ? (
-            <Field label="Сохранённый профиль и модель">
-              <ModelSelect profiles={profiles} value={modelChoice} onChange={setModelChoice} required />
-            </Field>
-          ) : <p className="text-sm text-slate-400">Добавьте LLM-профиль с поддержкой Responses API.</p>}
-          <p className="text-sm text-slate-400">
-            Модель сменится со следующего сообщения. История и файлы сохранятся.
-            {modelChoice && modelChoice.profileId !== current.llm_profile_id && " Новый провайдер получит контекст этой беседы."}
-          </p>
-          <ErrorNote message={modelError} />
-          <div className="flex justify-end gap-2">
-            <Button type="button" disabled={modelSaving} onClick={() => setModelOpen(false)}>Отмена</Button>
-            <Button type="submit" variant="primary" loading={modelSaving} disabled={!modelChoice || sameModel || running || busy}>
-              Применить
-            </Button>
-          </div>
-        </form>
-      </Modal>
       <SettingsModal open={settings} session={current} onClose={() => setSettings(false)} onSaved={(s) => { setCurrent(s); onChanged(); }} />
       <FilesModal open={files} session={current} onClose={() => setFiles(false)} />
       <GoalModal
