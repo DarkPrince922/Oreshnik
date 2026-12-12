@@ -129,9 +129,9 @@ export function FeedStep({ entry, answer, grouped = false }: { entry: FeedEntry;
   switch (entry.type) {
     case "user":
       return (
-        <div className={clsx("ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border px-4 py-2.5 text-sm text-slate-100", entry.steer ? "border-white/10 bg-white/5" : "border-transparent bg-gradient-to-br from-accent to-accent-glow text-white shadow-[0_8px_24px_-12px_rgba(124,92,255,0.8)]")}>
-          {entry.steer && <span className="mb-0.5 block text-[10px] uppercase tracking-wide text-slate-500">добавлено по ходу</span>}
-          {entry.text}
+        <div className="code-user-message ml-auto max-w-[92%] px-3 py-2.5 text-sm">
+          <div className="mb-1 text-xs font-semibold text-slate-400">{entry.steer ? "Вы · дополнение" : "Вы"}</div>
+          <div className="whitespace-pre-wrap break-words">{entry.text}</div>
         </div>
       );
     case "action":

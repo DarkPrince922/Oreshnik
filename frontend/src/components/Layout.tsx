@@ -10,6 +10,7 @@ import { useAuth } from "../lib/auth";
 import { useAttention } from "../lib/useAttention";
 import { effectiveMcp, mcpHealth } from "../lib/workshop";
 import Logo from "./Logo";
+import ThemeToggle from "./ThemeToggle";
 
 const ROLE_LABEL: Record<Role, string> = { admin: "администратор", operator: "оператор", viewer: "наблюдатель" };
 
@@ -244,12 +245,13 @@ export default function Layout() {
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
       <aside className="app-sidebar glass flex shrink-0 flex-col border-0 border-white/5 md:sticky md:top-0 md:h-screen md:w-64 md:border-r">
-        <div className="flex items-center gap-3 px-5 py-5">
+        <div className="flex items-center justify-between gap-3 px-5 py-5">
           <Logo size={34} />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Oreshnik</div>
             <div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">console</div>
           </div>
+          <ThemeToggle />
         </div>
 
         {canCreate && (

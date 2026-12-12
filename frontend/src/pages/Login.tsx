@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import Logo from "../components/Logo";
+import ThemeToggle from "../components/ThemeToggle";
 import SystemStatus from "../components/SystemStatus";
 import { Button, ErrorNote } from "../components/ui";
 import { errorMessage } from "../lib/api";
@@ -36,6 +37,7 @@ export default function Login() {
 
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
+      <div className="absolute right-4 top-4 sm:right-6 sm:top-6"><ThemeToggle /></div>
       <motion.div
         initial={{ opacity: 0, y: 24, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
