@@ -778,6 +778,45 @@ def test_a_body_without_stray_system_messages_is_left_alone(agentd):
     assert agentd.module.fold_system_into_instructions(body) is body
 
 
+def test_images_in_the_history_become_a_text_placeholder(agentd):
+    """A text-only model on llama.cpp answers a request with an image with HTTP 500 "image input is not supported",
+    which Codex masks as "experiencing high demand". Codex's own view_image tool puts such an image into the history."""
+    body = {"model": "m", "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "look"}, {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]},
+        {"type": "function_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": "shot"}, {"type": "input_image", "image_url": "data:image/png;base64,BBBB"}]},
+    ]}
+    fixed = agentd.module.strip_images(body)
+    parts = fixed["input"][0]["content"]
+    assert parts == [{"type": "input_text", "text": "look"}, {"type": "input_text", "text": agentd.module.IMAGE_PLACEHOLDER}]
+    out = fixed["input"][1]["output"]
+    assert out[0] == {"type": "input_text", "text": "shot"} and out[1]["type"] == "input_text"
+    assert "data:image" not in json.dumps(fixed) and "data:image" in json.dumps(body)  # the caller's body is not mutated
+
+
+def test_a_bare_image_output_and_a_top_level_image_item_are_wrapped(agentd):
+    fixed = agentd.module.strip_images({"input": [
+        {"type": "function_call_output", "call_id": "c1", "output": {"type": "input_image", "image_url": "x"}},
+        {"type": "input_image", "image_url": "y"},
+    ]})
+    assert fixed["input"][0]["output"] == [{"type": "input_text", "text": agentd.module.IMAGE_PLACEHOLDER}]
+    assert fixed["input"][1] == {"type": "message", "role": "user", "content": [{"type": "input_text", "text": agentd.module.IMAGE_PLACEHOLDER}]}
+
+
+def test_the_view_image_tool_is_taken_away(agentd):
+    body = {"input": [], "tools": [
+        {"type": "function", "name": "view_image", "parameters": {}},
+        {"type": "function", "name": "exec_command", "parameters": {}},
+        {"type": "function", "function": {"name": "view_image"}},
+    ]}
+    fixed = agentd.module.strip_images(body)
+    assert [t.get("name") or t["function"]["name"] for t in fixed["tools"]] == ["exec_command"]
+
+
+def test_a_body_without_images_is_left_alone(agentd):
+    body = {"model": "m", "input": [{"role": "user", "content": "go"}], "tools": [{"type": "function", "name": "exec_command"}]}
+    assert agentd.module.strip_images(body) is body
+
+
 def test_the_gateway_receives_the_folded_body(agentd):
     seen: list = []
     upstream = run_upstream(["data: [DONE]", ""], seen)
@@ -793,6 +832,22 @@ def test_the_gateway_receives_the_folded_body(agentd):
     assert r.status_code == 200
     sent = seen[0]["body"]
     assert sent["instructions"] == "spec" and [i["role"] for i in sent["input"]] == ["user"]
+
+
+def test_the_gateway_receives_no_images_and_no_view_image_tool(agentd):
+    seen: list = []
+    upstream = run_upstream(["data: [DONE]", ""], seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
+        body = {"model": "m", "tools": [{"type": "function", "name": "view_image"}], "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}, {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]},
+        ]}
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json=body, timeout=20)
+    finally:
+        upstream.shutdown()
+    assert r.status_code == 200
+    sent = seen[0]["body"]
+    assert sent["tools"] == [] and json.dumps(sent["input"]).count(agentd.module.IMAGE_PLACEHOLDER) == 1
 
 
 def test_a_gateway_turn_goes_through_the_proxy_and_the_route_is_dropped_with_the_process(agentd):
