@@ -109,6 +109,7 @@ export function agentColor(agentId: string, agents: readonly AgentInfo[]): strin
 export const AGENT_STATUS: Record<string, { label: string; tone: "ok" | "warn" | "bad" | "muted" | "run" }> = {
   running: { label: "работает", tone: "run" },
   waiting: { label: "ожидает", tone: "muted" },
+  provider_paused: { label: "пауза: квота провайдера — пополните баланс, остановите и продолжите скан", tone: "warn" },
   budget_paused: { label: "пауза: бюджет", tone: "warn" },
   completed: { label: "завершён", tone: "ok" },
   stopped: { label: "остановлен", tone: "muted" },

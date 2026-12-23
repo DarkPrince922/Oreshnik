@@ -25,7 +25,8 @@ import time
 from collections.abc import Callable
 
 from app.core.config import settings
-from app.engine.base import RunResult, ScanSpec, strix_llm_timeout_env, strix_privacy_env, strix_reasoning_env
+from app.engine.base import RunResult, ScanSpec, strix_llm_timeout_env, strix_privacy_env, strix_reasoning_env, strix_sandbox_env, strix_tuning_env
+from app.engine.clones import RESTORE_CLONES_PY
 from app.engine.local import strix_argv
 from app.services.resume import RUN_NAME_RE
 from app.services.scan_files import INSTRUCTION_NAME
@@ -67,8 +68,9 @@ def build_script(spec: ScanSpec, argv: list[str], scan_remote_dir: str) -> str:
     lines = [
         REMOTE_PATH,
         f'cd "$HOME/{scan_remote_dir}" || exit 97',
-        "mkdir -p home",
+        "mkdir -p home tmp",
         'export HOME="$PWD/home"',  # a private HOME per scan, as for a local scan
+        'export TMPDIR="$PWD/tmp"',  # where Strix clones repository targets, as for a local scan
         f"export STRIX_RUN_ID={q(spec.run_label)}",
         "export TERM=dumb NO_COLOR=1 PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8",
     ]
@@ -77,8 +79,14 @@ def build_script(spec: ScanSpec, argv: list[str], scan_remote_dir: str) -> str:
             raise SshError(SshErrorKind.other, "Недопустимое имя переменной окружения")
         lines.append(f"export {key}={q(value)}")
     # after the scan's own variables: they cannot switch these back on, or override the panel's own tuning
-    for key, value in (strix_privacy_env() | strix_reasoning_env() | strix_llm_timeout_env()).items():
+    for key, value in (strix_privacy_env() | strix_reasoning_env() | strix_llm_timeout_env() | strix_sandbox_env() | strix_tuning_env()).items():
         lines.append(f"export {key}={q(value)}")
+    network = strix_sandbox_env().get("STRIX_DOCKER_SANDBOX_NETWORK")
+    if network:
+        lines.append(f"docker network inspect {q(network)} >/dev/null 2>&1 || docker network create {q(network)} >/dev/null 2>&1")
+    if spec.resume_run:
+        # The host's scan directory starts empty on every run: clone the run's repository targets again (app/engine/clones.py).
+        lines.append(f"python3 -c {q(RESTORE_CLONES_PY)} {q('strix_runs/' + spec.resume_run)} \"$TMPDIR\" || true")
     lines += [
         "echo $$ > .pid",  # this shell becomes Strix (exec) and is the session leader: .pid is the process group to signal
         "exec " + " ".join(q(a) for a in argv) + " </dev/null",
@@ -142,6 +150,8 @@ class _Mirror(threading.Thread):
     def run(self) -> None:
         while not self._stop_event.wait(settings.ssh_sync_interval_seconds):
             try:
+                from app.engine.bridge_transport import sync_controls
+                sync_controls(self.conn, self.spec.work_dir, self.remote)
                 sync_run_files(self.conn, self.spec, self.remote, self)
             except Exception as exc:
                 log.debug("mirror of scan %s skipped a beat: %s", self.spec.scan_id, exc)
@@ -255,7 +265,15 @@ class SshRunner:
             conn.write_file(f"{scan_dir_remote}/{INSTRUCTION_NAME}", spec.instruction.encode("utf-8"), 0o600)
 
         argv = strix_argv(spec, "strix")
+        from app.engine.bridge_transport import bridge_enabled, bridge_source, BRIDGE_NAME
+        controlled = bridge_enabled()
+        if controlled:
+            conn.write_file(f"{scan_dir_remote}/{BRIDGE_NAME}", bridge_source())
         script = build_script(spec, argv, scan_dir_remote)
+        if controlled:
+            # uv/pip launchers resolve to <venv>/bin/strix; use that environment's Python.
+            command = 'exec "$(dirname "$(readlink -f "$(command -v strix)")")/python" ' + q(BRIDGE_NAME)
+            script = script.replace("exec " + " ".join(q(a) for a in argv), command + " " + " ".join(q(a) for a in argv[1:]))
         on_line("$ " + " ".join(q(a) for a in argv))  # the command, like for a local scan; the environment is not shown
         proc = conn.start("setsid -w sh -s", input=script)
 

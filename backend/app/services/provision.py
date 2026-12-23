@@ -16,6 +16,7 @@ panel does not install system packages: it says what is missing and leaves it to
 """
 
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -116,11 +117,13 @@ def plan(state: RemoteState, commands: InstallCommands) -> list[Step]:
         steps.append(Step("python3", "Установка python3", commands.python3, True))
     if not state.setsid:
         steps.append(Step("setsid", "Установка util-linux (setsid)", commands.setsid, True))
-    if not state.strix_path:
+    detected = re.search(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)", state.strix_version)
+    update_strix = not state.strix_path or bool(detected and detected.group() != settings.strix_version)
+    if update_strix:
         if not state.uv:
             steps.append(Step("uv", "Установка uv (менеджер Python-инструментов)", commands.uv, False))
         steps.append(Step("strix", f"Установка Strix {settings.strix_version}", commands.strix, False))
-    if steps and (docker_touched or not state.strix_path):
+    if steps and (docker_touched or update_strix):
         steps.append(Step("image", "Загрузка образа песочницы Strix", commands.pull_image, False))
 
     if not steps:

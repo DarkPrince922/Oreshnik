@@ -8,7 +8,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # this machine only: the database must not be reachable from the internet
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-oreshnik}"]
       interval: 5s
@@ -17,8 +17,13 @@ services:
 
   redis:
     image: redis:7-alpine
+    # The queue of scans waiting to start lives here: kept on disk (append-only file), it survives a restart of the server.
+    # (A scan whose task is lost anyway is sent again by the panel after a few minutes.)
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redisdata:/data
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"  # this machine only: Redis has no password
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -32,13 +37,22 @@ services:
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
     env_file: .env
     environment:
+      AGENT_MANAGER_SOCKET: /control/manager.sock
       POSTGRES_HOST: postgres
     volumes:
       - ./backend:/app
       - strix_runs:/data/strix_runs
+      - agent_control:/control:ro
+    networks:
+      default:
+        aliases: [listener-private]
     ports:
       - "8000:8000"
+      # Local host only. The backend must never bind these ports on user bridges.
+      - "127.0.0.1:4444-4450:4444-4450"
     depends_on:
+      agent-manager:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
@@ -48,8 +62,9 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile.worker
-    # One worker process per concurrent scan (each scan = one Strix run + sandbox containers + LLM spend).
-    command: celery -A app.worker.celery_app.celery worker --loglevel=info --concurrency=${SCAN_CONCURRENCY:-2} --prefetch-multiplier=1
+    # Processes start on demand up to SCAN_WORKER_SLOTS (a ceiling). How many scans RUN at once is a setting of the panel
+    # («Настройки» → «Сканов одновременно», default SCAN_CONCURRENCY): each scan = one Strix run + sandbox containers + LLM spend.
+    command: celery -A app.worker.celery_app.celery worker --loglevel=info -Q celery --autoscale=${SCAN_WORKER_SLOTS:-16},2 --prefetch-multiplier=1
     # `docker compose stop` makes Celery wait for running scans. After this period Docker kills the worker;
     # the reaper then fails those scans (no heartbeat) and removes their sandbox containers.
     stop_grace_period: 60s
@@ -62,9 +77,91 @@ services:
       # docker.sock mounted so the worker can run Strix sandbox containers.
       # Host-root level access — accepted for single-VM deployment.
       - /var/run/docker.sock:/var/run/docker.sock
+    # `sandbox`: with STRIX_SANDBOX_NETWORK set, Strix puts its sandbox containers on that network and talks to them by
+    # container IP instead of a published host port — this worker must be on the same network to reach them.
+    networks: [default, sandbox]
     depends_on:
       - backend
       - redis
+
+  # «Агент»: ходы чата с Codex. Своя очередь и свой воркер: ход длится минуты и не должен занимать слоты сканов.
+  # Без docker.sock — этому воркеру он не нужен (сам Codex работает в контейнере `agent`).
+  agent-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    command: celery -A app.worker.celery_app.celery worker --loglevel=info -Q agent --concurrency=${AGENT_CONCURRENCY:-4} --prefetch-multiplier=1 -n agent@%h
+    stop_grace_period: 30s
+    env_file: .env
+    environment:
+      AGENT_MANAGER_SOCKET: /control/manager.sock
+      POSTGRES_HOST: postgres
+    volumes:
+      - ./backend:/app
+      - agent_control:/control:ro
+    depends_on:
+      - backend
+      - redis
+
+  # Build the image under the old service name so upgrades retire the shared daemon.
+  # This template exits immediately and never mounts user data.
+  agent:
+    image: ${COMPOSE_PROJECT_NAME}-agent:local
+    pull_policy: never
+    build:
+      context: ./agentd
+      args:
+        AGENT_EXTRA_PACKAGES: ${AGENT_EXTRA_PACKAGES:-}
+        AGENT_REDTEAM_TOOLS: ${AGENT_REDTEAM_TOOLS:-1}
+    network_mode: none
+    entrypoint: ["/bin/true"]
+
+  agent-migrate:
+    build: ./backend
+    command: python -m app.migrate_agent
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-oreshnik}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-oreshnik}
+      POSTGRES_DB: ${POSTGRES_DB:-oreshnik}
+    volumes:
+      - agent_data:/legacy:ro
+      - agent_homes:/homes
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agent:
+        condition: service_completed_successfully
+
+  agent-manager:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.manager
+    network_mode: none
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      AGENT_IMAGE: ${COMPOSE_PROJECT_NAME}-agent:local
+      AGENT_PROJECT: ${COMPOSE_PROJECT_NAME}
+      AGENT_HOMES_VOLUME: ${COMPOSE_PROJECT_NAME}_agent_homes
+      AGENT_IDLE_SECONDS: ${AGENT_IDLE_SECONDS:-900}
+      AGENT_MAX_PROCESSES: ${AGENT_MAX_PROCESSES:-8}
+      AGENT_APPROVAL_TIMEOUT_SECONDS: ${AGENT_APPROVAL_TIMEOUT_SECONDS:-900}
+      AGENT_MAX_UPLOAD_MB: ${AGENT_MAX_UPLOAD_MB:-50}
+      AGENT_MAX_ARCHIVE_MB: ${AGENT_MAX_ARCHIVE_MB:-300}
+      AGENT_MEM_LIMIT: ${AGENT_MEM_LIMIT:-2g}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - agent_control:/control
+      - agent_homes:/homes
+    depends_on:
+      agent-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "test", "-S", "/control/manager.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
 
   beat:
     build: ./backend
@@ -93,4 +190,14 @@ services:
 
 volumes:
   pgdata:
+  redisdata:
   strix_runs:
+  agent_data:
+  agent_homes:
+  agent_control:
+
+networks:
+  default: {}
+  # Where Strix's sandbox containers go when STRIX_SANDBOX_NETWORK is set (same name; see .env.example). Unused otherwise.
+  sandbox:
+    name: ${STRIX_SANDBOX_NETWORK:-oreshnik-sandbox}
