@@ -62,6 +62,8 @@ function TreeRow({ node, agents, counts, selected, onSelect }: { node: AgentNode
             <span className="block truncate text-sm" style={{ color: agentColor(a.id, agents) }}>{a.name}</span>
             <span className="block text-[11px] text-slate-500">
               {st.label}
+              {a.model ? ` · ${a.model}` : ""}
+              {a.effort != null ? ` · сложность ${a.effort}` : ""}
               {counts[a.id] ? ` · команд: ${counts[a.id]}` : ""}
             </span>
           </span>

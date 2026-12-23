@@ -114,6 +114,15 @@ class Settings(BaseSettings):
     strix_sandbox_log_max_size: str = Field(default="50m", pattern=r"^(\d{1,6}[bkmgBKMG]?|off)$")
     strix_sandbox_log_max_file: int = Field(default=3, ge=1, le=100)
     # The model: prompt caching, streaming, forcing a tool call, actions per turn, extra HTTP headers (a JSON object of strings).
+    strix_effort_llms: str = Field(default="", max_length=4000)
+    strix_skills: str = Field(default="", pattern=r"^[A-Za-z0-9_/,.-]{0,2000}$")
+    strix_skills_dir: str = Field(default="", max_length=2000)
+    strix_pause_on_provider_quota: bool = False
+    strix_proxy: bool = True
+    strix_action_approval_mode: str = Field(default="auto", pattern=r"^(auto|ask)$")
+    strix_action_approval_model: str = Field(default="", pattern=r"^[A-Za-z0-9_./:@-]{0,200}$")
+    strix_action_approval_timeout_seconds: int = Field(default=300, ge=1, le=3600)
+    strix_action_approval_on_timeout: str = Field(default="block", pattern=r"^block$")
     strix_prompt_cache: bool = True
     llm_disable_streaming: bool = False
     strix_force_required_tool_choice: bool = False
@@ -200,7 +209,7 @@ class Settings(BaseSettings):
     ssh_fetch_max_mb: int = 500
     ssh_fetch_max_files: int = 20000
     # What the panel installs on a remote host. The panel was verified against this Strix version.
-    strix_version: str = "1.7.0"
+    strix_version: str = "1.8.1"
     strix_sandbox_image: str = "ghcr.io/usestrix/strix-sandbox:1.3.0"
 
     # Agent («Агент»): Codex CLI in its own container (agentd/). The token must be the same on both sides; empty = feature off.

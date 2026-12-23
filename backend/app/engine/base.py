@@ -54,6 +54,12 @@ def strix_sandbox_env() -> dict[str, str]:
 # The rest of Strix's tuning: (our setting, Strix's variable). Text is passed only when set, a process limit only above zero,
 # the rest always — every default equals Strix's own, so an untouched panel changes nothing.
 STRIX_TUNING: tuple[tuple[str, str], ...] = (
+    ("strix_skills_dir", "STRIX_SKILLS_DIR"),
+    ("strix_pause_on_provider_quota", "STRIX_PAUSE_ON_PROVIDER_QUOTA"),
+    ("strix_action_approval_mode", "STRIX_ACTION_APPROVAL_MODE"),
+    ("strix_action_approval_model", "STRIX_ACTION_APPROVAL_MODEL"),
+    ("strix_action_approval_timeout_seconds", "STRIX_ACTION_APPROVAL_TIMEOUT_SECONDS"),
+    ("strix_action_approval_on_timeout", "STRIX_ACTION_APPROVAL_ON_TIMEOUT"),
     ("strix_sandbox_mem_limit", "STRIX_SANDBOX_MEM_LIMIT"),
     ("strix_sandbox_cpus", "STRIX_SANDBOX_CPUS"),
     ("strix_sandbox_pids_limit", "STRIX_SANDBOX_PIDS_LIMIT"),
@@ -92,6 +98,8 @@ def strix_tuning_env() -> dict[str, str]:
             env[variable] = str(value)
         elif value:
             env[variable] = str(value)
+    env["STRIX_ACTION_APPROVALS"] = "true" if settings.strix_action_approval_mode == "ask" else "false"
+    env["ORESHNIK_STRIX_PROXY"] = "true" if settings.strix_proxy else "false"
     return env
 
 

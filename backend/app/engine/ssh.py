@@ -150,6 +150,8 @@ class _Mirror(threading.Thread):
     def run(self) -> None:
         while not self._stop_event.wait(settings.ssh_sync_interval_seconds):
             try:
+                from app.engine.bridge_transport import sync_controls
+                sync_controls(self.conn, self.spec.work_dir, self.remote)
                 sync_run_files(self.conn, self.spec, self.remote, self)
             except Exception as exc:
                 log.debug("mirror of scan %s skipped a beat: %s", self.spec.scan_id, exc)
@@ -263,7 +265,15 @@ class SshRunner:
             conn.write_file(f"{scan_dir_remote}/{INSTRUCTION_NAME}", spec.instruction.encode("utf-8"), 0o600)
 
         argv = strix_argv(spec, "strix")
+        from app.engine.bridge_transport import bridge_enabled, bridge_source, BRIDGE_NAME
+        controlled = bridge_enabled()
+        if controlled:
+            conn.write_file(f"{scan_dir_remote}/{BRIDGE_NAME}", bridge_source())
         script = build_script(spec, argv, scan_dir_remote)
+        if controlled:
+            # uv/pip launchers resolve to <venv>/bin/strix; use that environment's Python.
+            command = 'exec "$(dirname "$(readlink -f "$(command -v strix)")")/python" ' + q(BRIDGE_NAME)
+            script = script.replace("exec " + " ".join(q(a) for a in argv), command + " " + " ".join(q(a) for a in argv[1:]))
         on_line("$ " + " ".join(q(a) for a in argv))  # the command, like for a local scan; the environment is not shown
         proc = conn.start("setsid -w sh -s", input=script)
 

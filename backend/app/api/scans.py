@@ -22,6 +22,7 @@ from app.models.scan import ACTIVE_STATUSES, FINAL_STATUSES, Finding, Scan, Scan
 from app.models.schedule import Schedule
 from app.models.user import Role, User
 from app.schemas.scan import (
+    ScanApprovalDecision,
     ActivityPage,
     FindingBrief,
     FindingOut,
@@ -721,3 +722,31 @@ async def scan_log_socket(ws: WebSocket, scan_id: int) -> None:
         log.debug("scan %s websocket ended: %s", scan_id, exc)
     finally:
         disconnect.cancel()
+
+
+@router.get("/{scan_id}/approvals")
+def get_scan_approvals(scan_id: int, user: User = Depends(require_operator), db: Session = Depends(get_db)):
+    from app.services.scan_approvals import read_approvals
+    scan = _get_visible(db, user, scan_id)
+    data = read_approvals(scan_dir(scan_id))
+    if scan.status != ScanStatus.running:
+        data["pending"] = []
+    return data
+
+
+@router.post("/{scan_id}/approvals/{approval_id}", status_code=202)
+def decide_scan_approval(scan_id: int, approval_id: str, body: ScanApprovalDecision,
+                         user: User = Depends(require_operator), db: Session = Depends(get_db)):
+    from app.services.scan_approvals import submit_decision
+    scan = _get_visible(db, user, scan_id)
+    if scan.status != ScanStatus.running:
+        raise HTTPException(409, "Скан не выполняется")
+    directory = scan_dir(scan_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".approval.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            submit_decision(directory, approval_id, body.approved, user.id)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+    return {"queued": True}
