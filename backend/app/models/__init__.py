@@ -5,6 +5,7 @@ from app.models.persona import Persona
 from app.models.skill import Skill
 from app.models.mcp_server import McpServer
 from app.models.agent_server import AgentServer
+from app.models.enigma import EnigmaEvent, EnigmaSession
 from app.models.ops import OpsHostStatus, OpsRun, OpsRunHost, OpsRunStatus
 from app.models.runner import Runner, RunnerKind, RunnerStatus
 from app.models.schedule import Schedule
@@ -24,6 +25,8 @@ __all__ = [
     "Skill",
     "McpServer",
     "AgentServer",
+    "EnigmaSession",
+    "EnigmaEvent",
     "AppSetting",
     "AgentSession",
     "AgentEvent",

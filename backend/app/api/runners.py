@@ -37,6 +37,7 @@ def _out(runner: Runner, viewer: User) -> RunnerOut:
         max_scans_per_user=runner.max_scans_per_user,
         effective_max_scans_per_user=effective_scans_per_user(runner),
         max_targets=runner.max_targets,
+        enigma_installed=runner.enigma_installed,
     )
     if viewer.role == Role.admin:  # connection details are admin-only
         out.ssh_host = runner.ssh_host

@@ -24,7 +24,7 @@ def state(**kw) -> RemoteState:
     return RemoteState(**{**base, **kw})
 
 
-READY = dict(docker_cli=True, docker_ok=True, strix_path="/h/.local/bin/strix", python3=True, setsid=True, uv=True)
+READY = dict(docker_cli=True, docker_ok=True, strix_path="/h/.local/bin/strix", python3=True, setsid=True, uv=True, enigma=True)
 
 
 def keys(steps):
@@ -44,7 +44,7 @@ CMDS = default_commands()
     ({**READY, "docker_ok": False}, ["docker-start", "docker-access", "image"]),
     ({**READY, "python3": False}, ["python3"]),
     ({**READY, "setsid": False}, ["setsid"]),
-    ({}, ["docker", "python3", "setsid", "uv", "strix", "image"]),
+    ({}, ["docker", "python3", "setsid", "uv", "strix", "enigma", "image"]),
 ])
 def test_only_what_is_missing_is_installed(overrides, expected):
     assert keys(plan(state(**overrides), CMDS)) == expected
@@ -79,7 +79,8 @@ def test_the_default_installers_are_pinned_and_well_formed():
     c = default_commands(version="1.7.0", image="ghcr.io/usestrix/strix-sandbox:1.3.0")
     assert "strix-agent==1.7.0" in c.strix and "strix-sandbox:1.3.0" in c.pull_image
     assert "get.docker.com" in c.docker and "astral.sh/uv/install.sh" in c.uv
-    for name in ("docker", "start_docker", "docker_access", "python3", "setsid", "uv", "strix", "pull_image"):
+    assert "oreshnik-enigma" in c.enigma and "ENIGMA_AGENT" not in c.enigma
+    for name in ("docker", "start_docker", "docker_access", "python3", "setsid", "uv", "strix", "enigma", "pull_image"):
         checked = subprocess.run(["sh", "-n"], input=PRELUDE + getattr(c, name), capture_output=True, text=True)
         assert checked.returncode == 0, f"{name}: {checked.stderr}"
     assert "$SUDO" in c.docker and "curl -fsSL https://get.docker.com -o" in c.docker  # downloaded first, then run: never `curl | sudo sh`
@@ -143,6 +144,7 @@ def harmless_commands() -> InstallCommands:
         setsid="echo 'installing setsid'\n",
         uv="echo 'installing uv'\nmkdir -p \"$HOME/.local/bin\"\nprintf '#!/bin/sh\\n' > \"$HOME/.local/bin/uv\"\nchmod +x \"$HOME/.local/bin/uv\"\n",
         strix="echo 'installing strix'\n" + put(strix_b64, "strix") + "strix --version || true\n",
+        enigma="echo 'installing enigma'\nprintf '#!/bin/sh\\necho 0.1.0\\n' > \"$HOME/.local/bin/oreshnik-enigma\"\nchmod +x \"$HOME/.local/bin/oreshnik-enigma\"\n",
         pull_image="echo 'pulling the image'\ntouch \"$HOME/image-pulled\"\n",
     )
 
@@ -169,7 +171,7 @@ def test_a_bare_host_gets_everything_and_comes_online(client, admin, bare_host):
     assert out.json()["status"] == "online" and "Strix" in out.json()["status_detail"]
     log = client.get(f"/api/runners/{runner.id}/provision-log", headers=admin).json()
     assert log["running"] is False
-    for line in ("▶ Шаг 1/", "installing docker", "installing uv", "installing strix", "pulling the image", "✓ Готово"):
+    for line in ("▶ Шаг 1/", "installing docker", "installing uv", "installing strix", "installing enigma", "pulling the image", "✓ Готово"):
         assert line in log["log"], line
     assert (bare_host.home / "image-pulled").exists() and (bare_host.home / "oreshnik").is_dir()
     assert load_runner(runner.id).provision_started_at is None
@@ -180,9 +182,9 @@ def test_the_steps_run_in_order_and_each_is_reported(client, admin, bare_host):
     runner = make_ssh_runner(bare_host, trusted=True)
     api_provision(client, admin, runner.id)
     text = client.get(f"/api/runners/{runner.id}/provision-log", headers=admin).json()["log"]
-    order = [text.index(marker) for marker in ("installing docker", "installing uv", "installing strix", "pulling the image")]
+    order = [text.index(marker) for marker in ("installing docker", "installing uv", "installing strix", "installing enigma", "pulling the image")]
     assert order == sorted(order)
-    assert text.count("▶ Шаг") == text.count("✓ Готово") == 4  # docker, uv, strix, image: every step began and ended
+    assert text.count("▶ Шаг") == text.count("✓ Готово") == 5  # docker, uv, strix, enigma, image: every step began and ended
 
 
 def test_a_host_that_is_ready_needs_nothing(client, admin, fake_host, monkeypatch):

@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.api import agent, agent_server, app_settings, attention, auth, costs, health, llm_profiles, ops, mcp, personas, runners, skills, scans, schedules, users, vast
+from app.api import agent, agent_server, enigma, app_settings, attention, auth, costs, health, llm_profiles, ops, mcp, personas, runners, skills, scans, schedules, users, vast
 from app.bootstrap import run_bootstrap
 from app.core.config import settings
 from app.core import runtime_settings
@@ -83,6 +83,7 @@ app.include_router(personas.router)
 app.include_router(skills.router)
 app.include_router(mcp.router)
 app.include_router(agent_server.router)
+app.include_router(enigma.router)
 app.include_router(app_settings.router)
 app.include_router(attention.router)
 app.include_router(vast.router)

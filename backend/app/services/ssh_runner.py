@@ -37,6 +37,7 @@ echo "curl=$(command -v curl 2>/dev/null)"
 echo "uv=$(command -v uv 2>/dev/null)"
 if [ "$(id -u)" = 0 ] || sudo -n true >/dev/null 2>&1; then echo can_root=1; else echo can_root=0; fi
 echo "free_mb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print int($4/1024)}')"
+echo "enigma=$(command -v oreshnik-enigma 2>/dev/null)"
 """
 )
 
@@ -58,6 +59,7 @@ class RemoteState:
     setsid: bool = False
     curl: bool = False
     uv: bool = False
+    enigma: bool = False
     can_root: bool = False
     free_mb: int | None = None
     raw: dict[str, str] = field(default_factory=dict)
@@ -109,6 +111,7 @@ def parse_probe(output: str) -> RemoteState:
     state.setsid = bool(values.get("setsid"))
     state.curl = bool(values.get("curl"))
     state.uv = bool(values.get("uv"))
+    state.enigma = bool(values.get("enigma"))
     state.can_root = values.get("can_root") == "1"
     state.free_mb = int(values["free_mb"]) if values.get("free_mb", "").isdigit() else None
     return state
@@ -161,6 +164,8 @@ def describe_state(state: RemoteState) -> tuple[RunnerStatus, str]:
         return RunnerStatus.offline, f"Не готов: нет {', '.join(missing)} — {hint}"
     version = re.search(r"\d+\.\d+(?:\.\d+)*", state.strix_version)
     bits = [f"Strix {version.group(0)}" if version else "Strix", "Docker"]
+    if state.enigma:
+        bits.append("EnIGMA")
     note = ""
     if state.free_mb is not None and state.free_mb < MIN_FREE_MB:
         note = f" · мало места: {state.free_mb} МБ свободно"

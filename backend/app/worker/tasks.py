@@ -1,5 +1,11 @@
 import hashlib
+import json
+import os
 import logging
+import queue
+import subprocess
+import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -14,7 +20,8 @@ from app.engine import RunResult, ScanSpec, get_runner
 from app.engine.docker_cleanup import cleanup_containers, run_label
 from app.engine.hints import scan_instruction
 from app.engine.retry import run_with_retries
-from app.models.llm_profile import LLMProfile
+from app.models.enigma import EnigmaEvent, EnigmaSession
+from app.models.llm_profile import LLMProfile, Provider
 from app.models.ops import OpsHostStatus, OpsRun, OpsRunHost, OpsRunStatus
 from app.models.runner import Runner, RunnerKind, RunnerStatus
 from app.models.scan import Finding, Scan, ScanStatus
@@ -28,6 +35,8 @@ from app.services.runner_health import check_runner
 from app.services.ssh import SshError, SshTarget
 from app.services.ssh_runner import check_ssh_runner, is_provisioning, target_for
 from app.services import provision
+from app.core.crypto import decrypt
+from app.services.ssh import SshConnection, q
 from app.engine.ssh import cleanup_remote
 from app.services.scan_files import LogWriter, find_run_dir, scan_dir
 from app.services.scan_outcome import decide
@@ -60,6 +69,8 @@ def _check_and_store(db, runner: Runner) -> dict:
             runner.ssh_host_key_pending = result.pending_host_key
         elif result.status == RunnerStatus.online:
             runner.ssh_host_key_pending = None
+        if result.state is not None:
+            runner.enigma_installed = result.state.enigma
     else:
         status, detail = check_runner(runner)
     runner.status = status
@@ -97,16 +108,17 @@ def runner_provision(runner_id: int) -> dict:
         db.expunge(runner)  # do not hold a transaction open for the minutes the installation takes
     try:
         outcome = provision.run_provision(runner, buffer, provision.default_commands())
-        status, detail = outcome.status, outcome.detail
+        status, detail, enigma_installed = outcome.status, outcome.detail, outcome.enigma
     except Exception:
         log.exception("provisioning of runner %s crashed", runner_id)
         buffer("✗ Внутренняя ошибка установки")
-        status, detail = RunnerStatus.error, "Установка прервана: внутренняя ошибка"
+        status, detail, enigma_installed = RunnerStatus.error, "Установка прервана: внутренняя ошибка", False
     buffer.flush()
     with SessionLocal() as db:
         row = db.get(Runner, runner_id)
         if row is not None:
             row.status, row.status_detail = status, detail
+            row.enigma_installed = bool(enigma_installed)
             row.provision_started_at = None
             if status == RunnerStatus.online:
                 row.last_seen_at = _utcnow()
@@ -773,3 +785,295 @@ def agent_server_install(server_id: int) -> dict:
                 row.openhands_version = outcome.version
             db.commit()
     return {"status": outcome.status, "detail": outcome.detail}
+
+
+# ── EnIGMA: CTF-агент (локальный сервер панели или SSH-раннер со Strix) ───────────────────────────────────────────────
+
+
+ENIGMA_MAX_STRING = 20_000
+
+
+def _enigma_trim(value, limit: int = ENIGMA_MAX_STRING):
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + f"\n[обрезано: ещё {len(value) - limit} симв.]"
+    if isinstance(value, list):
+        return [_enigma_trim(v, limit) for v in value]
+    if isinstance(value, dict):
+        return {k: _enigma_trim(v, limit) for k, v in value.items()}
+    return value
+
+
+def enigma_api_base(profile: LLMProfile) -> str:
+    """OpenAI-compatible base URL for an LLM profile (EnIGMA speaks chat completions)."""
+    if profile.provider == Provider.claude:
+        raise ValueError("EnIGMA работает через OpenAI-совместимый API: выберите профиль OpenAI, Grok или custom-шлюз")
+    if profile.provider == Provider.custom:
+        if not profile.base_url:
+            raise ValueError("У custom-профиля нет base_url")
+        return profile.base_url
+    return {Provider.openai: "https://api.openai.com/v1", Provider.grok: "https://api.x.ai/v1"}[profile.provider]
+
+
+def _enigma_store(session_id: int, kind: str, payload: dict) -> None:
+    """Append one event to the session's history and bump its heartbeat (a short transaction per event)."""
+    with SessionLocal() as db:
+        session = db.get(EnigmaSession, session_id)
+        if session is None:
+            return
+        seq = session.next_seq or 0
+        session.next_seq = seq + 1
+        session.heartbeat_at = _utcnow()
+        db.add(EnigmaEvent(session_id=session_id, seq=seq, kind=kind[:40], payload=_enigma_trim(payload)))
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("could not store EnIGMA event %s for session %s", seq, session_id)
+
+
+def _enigma_cancelled(session_id: int) -> bool:
+    with SessionLocal() as db:
+        session = db.get(EnigmaSession, session_id)
+        return session is None or bool(session.cancel_requested)
+
+
+def _enigma_container_name(key: str) -> str:
+    return "ore-enigma-" + "".join(ch for ch in key if ch.isalnum() or ch in "_.-")[:48]
+
+
+def _enigma_local_stream(spec: dict, workdir: Path, spec_path: Path, session_id: int, on_line) -> str:
+    """Run the agent script locally in the worker process tree. Returns "finished" or "cancelled"."""
+    script = Path(__file__).resolve().parent.parent / "enigma" / "agent.py"
+    workdir.mkdir(parents=True, exist_ok=True)
+    spec_path.parent.mkdir(parents=True, exist_ok=True)
+    # The spec carries the decrypted LLM key: create it with 0600 from the very first byte.
+    fd = os.open(spec_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(spec))
+    os.chmod(spec_path, 0o600)
+    lines: "queue.Queue[str | None]" = queue.Queue()
+    proc = subprocess.Popen(
+        [sys.executable, str(script), "--spec-file", str(spec_path)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        text=True, errors="replace", bufsize=1,
+    )
+
+    def pump() -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                lines.put(line.rstrip("\r\n"))
+        finally:
+            lines.put(None)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    cancelled = False
+    try:
+        while True:
+            try:
+                line = lines.get(timeout=0.3)
+            except queue.Empty:
+                line = ""
+                if proc.poll() is not None and lines.empty():
+                    break
+            if line is None:
+                break
+            if line:
+                on_line(line)
+            if _enigma_cancelled(session_id):
+                cancelled = True
+                break
+        if cancelled:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", _enigma_container_name(str(spec.get("session_key") or ""))],
+                    capture_output=True, timeout=30,
+                )
+            except Exception:
+                pass
+        else:
+            proc.wait(timeout=60)
+        # Drain whatever remained after cancellation.
+        while True:
+            try:
+                line = lines.get_nowait()
+            except queue.Empty:
+                break
+            if line:
+                on_line(line)
+        return "cancelled" if cancelled else "finished"
+    finally:
+        try:
+            spec_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _enigma_remote_stream(runner: Runner, spec: dict, base: str, session_id: int, on_line) -> str:
+    """Run the agent script on an SSH runner (`~/.local/bin/oreshnik-enigma`), streaming its NDJSON output."""
+    target = target_for(runner)
+    key = str(spec.get("session_key") or "")
+    spec_path = f"{base}/spec.json"
+    command = f'export PATH="$HOME/.local/bin:$PATH"; python3 "$HOME/.local/bin/oreshnik-enigma" --spec-file {q(spec_path)}'
+    cancelled = False
+    with SshConnection(target) as conn:
+        conn.makedirs(base)
+        conn.write_file(spec_path, json.dumps(spec).encode("utf-8"), mode=0o600)
+        proc = conn.start(command)
+        try:
+            while True:
+                for line in proc.lines(0.3):
+                    if line:
+                        on_line(line)
+                if _enigma_cancelled(session_id):
+                    cancelled = True
+                    break
+                if proc.finished:
+                    break
+                if proc.error is not None and proc.exit_status is None:
+                    on_line(json.dumps({"type": "error", "message": f"Соединение с раннером оборвано: {proc.error.message}"}))
+                    break
+            if cancelled:
+                proc.close()
+                try:
+                    conn.run(
+                        f'docker rm -f {q(_enigma_container_name(key))} >/dev/null 2>&1 || true; '
+                        f'pkill -f {q("oreshnik-enigma.*" + key)} >/dev/null 2>&1 || true',
+                        timeout=30,
+                    )
+                except Exception:
+                    pass
+            else:
+                for line in proc.lines(0.2):
+                    if line:
+                        on_line(line)
+        finally:
+            proc.close()
+            try:
+                conn.run(f"rm -f {q(spec_path)}", timeout=30)
+            except Exception:
+                pass
+    return "cancelled" if cancelled else "finished"
+
+
+def _enigma_run_process(session: EnigmaSession, profile: LLMProfile, runner: Runner | None, on_line) -> str:
+    """Run the EnIGMA spec for a session; split from the Celery task so tests can substitute a fake stream."""
+    model = session.llm_model or profile.model
+    base = f"oreshnik/enigma/{session.key}"
+    if runner is None:
+        host_base = Path(settings.enigma_runs_dir) / session.key
+        workdir = host_base / "work"
+        spec_path = host_base / "spec.json"
+        workdir_ref = str(workdir)
+    else:
+        workdir_ref = f"{base}/work"
+        spec_path = None
+    spec = {
+        "session_key": session.key,
+        "api_base": enigma_api_base(profile),
+        "api_key": decrypt(profile.api_key_enc),
+        "model": model,
+        "llm_timeout": settings.enigma_llm_timeout_seconds,
+        "command_timeout": settings.enigma_command_timeout_seconds,
+        "max_turns": session.max_turns,
+        "docker_image": settings.enigma_sandbox_image,
+        "sandbox_memory": settings.enigma_sandbox_memory,
+        "sandbox_cpus": settings.enigma_sandbox_cpus,
+        "workdir": workdir_ref,
+        "challenge": {
+            "name": session.challenge_name,
+            "category": session.category,
+            "description": session.description,
+            "server": session.server_info,
+            "flag_format": session.flag_format,
+            "attachments": session.attachments or [],
+        },
+    }
+    if runner is None:
+        assert spec_path is not None
+        return _enigma_local_stream(spec, Path(workdir_ref), spec_path, session.id, on_line)
+    return _enigma_remote_stream(runner, spec, base, session.id, on_line)
+
+
+@celery.task(name="oreshnik.enigma_run")
+def enigma_run(session_id: int) -> dict:
+    """Run one EnIGMA CTF session: locally on the panel server or on an SSH runner provisioned with Strix + EnIGMA."""
+    with SessionLocal() as db:
+        session = db.get(EnigmaSession, session_id)
+        if session is None:
+            return {"status": "error", "detail": "session not found"}
+        profile = db.get(LLMProfile, session.llm_profile_id) if session.llm_profile_id else None
+        runner = db.get(Runner, session.runner_id) if session.runner_id else None
+        if profile is None:
+            message = "LLM-профиль удалён — выберите модель"
+            session.status, session.error, session.cancel_requested = "failed", message, False
+            db.commit()
+            return {"status": "failed", "detail": message}
+        if session.runner_id and (runner is None or runner.kind != RunnerKind.ssh):
+            message = "Выбранный SSH-раннер удалён"
+            session.status, session.error, session.cancel_requested = "failed", message, False
+            db.commit()
+            return {"status": "failed", "detail": message}
+        for obj in (session, profile, runner):
+            if obj is not None:
+                db.expunge(obj)
+
+    final: dict | None = None
+
+    def on_line(line: str) -> None:
+        nonlocal final
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise ValueError
+        except ValueError:
+            event = {"type": "log", "text": line}
+        etype = str(event.get("type") or "log")
+        if etype == "done":
+            final = event
+        _enigma_store(session_id, etype, event)
+
+    status = "failed"
+    error: str | None = None
+    try:
+        outcome = _enigma_run_process(session, profile, runner, on_line)
+        if outcome == "cancelled" and final is None:
+            final = {"type": "done", "status": "cancelled", "turns": 0}
+            _enigma_store(session_id, "done", final)
+        if final is None:
+            message = "Агент завершился, не сообщив результат"
+            final = {"type": "done", "status": "error", "message": message}
+            _enigma_store(session_id, "done", final)
+        result = str(final.get("status") or "error")
+        if result == "flag":
+            status, error = "done", None
+        elif result == "cancelled":
+            status = "stopped"
+        else:
+            status = "failed"
+            error = str(final.get("message") or ("Превышен лимит ходов" if result == "limit" else "Ошибка выполнения"))
+    except Exception as exc:
+        log.exception("EnIGMA session %s crashed", session_id)
+        error = f"Внутренняя ошибка: {exc.__class__.__name__}"
+        final = {"type": "done", "status": "error", "message": error, "turns": 0}
+        _enigma_store(session_id, "error", {"type": "error", "message": error})
+        _enigma_store(session_id, "done", final)
+
+    with SessionLocal() as db:
+        row = db.get(EnigmaSession, session_id)
+        if row is not None:
+            row.status = status
+            row.error = error[:4000] if error else None
+            row.flag = (str(final.get("flag"))[:500] if final and final.get("flag") else None)
+            row.turns = int(final.get("turns") or row.turns or 0) if final else row.turns
+            row.cancel_requested = False
+            row.heartbeat_at = _utcnow()
+            db.commit()
+    return {"status": status, "flag": bool(final and final.get("flag"))}

@@ -109,6 +109,8 @@ class RunnerOut(BaseModel):
     ssh_host_key_pending_fingerprint: str | None = None  # a key waiting for confirmation
     ssh_host_key_algorithm: str | None = None
     has_provision_log: bool = False
+    # EnIGMA installed alongside Strix on this runner (visible to everyone who may use «Агент»)
+    enigma_installed: bool = False
 
 
 class TrustHostKey(BaseModel):

@@ -131,6 +131,8 @@ export interface Runner {
   max_scans_per_user: number | null;
   effective_max_scans_per_user: number;
   max_targets: number | null;
+  /** EnIGMA (CTF-агент) установлен на этом SSH-раннере вместе со Strix. */
+  enigma_installed: boolean;
 }
 
 export interface Health {
@@ -900,3 +902,72 @@ export const trustAgentServerKey = async (fingerprint: string) => (await api.pos
 export const forgetAgentServerKey = async () => (await api.post<AgentServer>(`${AS}/forget-host-key`)).data;
 export const installAgentServer = async () => (await api.post<AgentServer>(`${AS}/install`)).data;
 export const getAgentServerLog = async () => (await api.get<{ running: boolean; log: string }>(`${AS}/install-log`)).data;
+
+// ── Агент (EnIGMA: CTF-агент) ────────────────────────────────────────────
+
+export type EnigmaStatus = "idle" | "running" | "done" | "failed" | "stopped";
+export type EnigmaCategory = "misc" | "pwn" | "web" | "crypto" | "rev" | "forensics" | "stego" | "osint";
+export interface EnigmaHost {
+  id: number | null;
+  name: string;
+  kind: "local" | "ssh";
+  available: boolean;
+  detail: string | null;
+}
+export interface EnigmaAttachmentIn {
+  name: string;
+  content_b64: string;
+}
+export interface EnigmaSession {
+  id: number;
+  title: string;
+  category: EnigmaCategory;
+  challenge_name: string;
+  description: string;
+  server_info: string | null;
+  flag_format: string;
+  attachments: string[];
+  runner_id: number | null;
+  runner_name: string | null;
+  llm_profile_id: number | null;
+  llm_profile_name: string | null;
+  llm_model: string | null;
+  max_turns: number;
+  status: EnigmaStatus;
+  flag: string | null;
+  error: string | null;
+  cancel_requested: boolean;
+  turns: number;
+  event_count: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface EnigmaSessionInput {
+  llm_profile_id: number;
+  llm_model?: string | null;
+  runner_id?: number | null;
+  title?: string;
+  category: EnigmaCategory;
+  challenge_name: string;
+  description?: string;
+  server_info?: string | null;
+  flag_format?: string;
+  max_turns?: number;
+  attachments?: EnigmaAttachmentIn[];
+}
+export interface EnigmaEvent {
+  seq: number;
+  kind: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+const EN = "/api/enigma";
+export const listEnigmaHosts = async () => (await api.get<EnigmaHost[]>(`${EN}/hosts`)).data;
+export const listEnigmaSessions = async () => (await api.get<EnigmaSession[]>(`${EN}/sessions`)).data;
+export const getEnigmaSession = async (id: number) => (await api.get<EnigmaSession>(`${EN}/sessions/${id}`)).data;
+export const createEnigmaSession = async (body: EnigmaSessionInput) => (await api.post<EnigmaSession>(`${EN}/sessions`, body)).data;
+export const startEnigmaSession = async (id: number) => (await api.post<EnigmaSession>(`${EN}/sessions/${id}/start`)).data;
+export const stopEnigmaSession = async (id: number) => (await api.post<EnigmaSession>(`${EN}/sessions/${id}/stop`)).data;
+export const deleteEnigmaSession = (id: number) => api.delete(`${EN}/sessions/${id}`);
+export const listEnigmaEvents = async (id: number, after = -1) =>
+  (await api.get<EnigmaEvent[]>(`${EN}/sessions/${id}/events`, { params: { after } })).data;

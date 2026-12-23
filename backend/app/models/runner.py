@@ -49,6 +49,8 @@ class Runner(Base):
     # `max_targets`: distinct targets (domains / hosts) being scanned here at once, all accounts together; NULL = no limit.
     max_scans_per_user: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_targets: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # EnIGMA CTF agent is installed on this host (provisioned together with Strix); it can run EnIGMA sessions.
+    enigma_installed: Mapped[bool] = mapped_column(default=False, server_default="false")
     provision_log: Mapped[str | None] = mapped_column(Text, nullable=True)
     provision_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(

@@ -11,7 +11,7 @@ import LLMProfiles from "./pages/LLMProfiles";
 import Login from "./pages/Login";
 import NewScan from "./pages/NewScan";
 import Agent from "./pages/Agent";
-import AgentServerPage from "./pages/AgentServer";
+import EnigmaPage from "./pages/Enigma";
 import Settings from "./pages/Settings";
 import Ops from "./pages/Ops";
 import Workshop from "./pages/Workshop";
@@ -95,7 +95,7 @@ export default function App() {
               path="agent"
               element={
                 <ProtectedRoute roles={["admin", "operator"]}>
-                  <AgentServerPage />
+                  <EnigmaPage />
                 </ProtectedRoute>
               }
             />

@@ -75,6 +75,8 @@ services:
     volumes:
       - ./backend:/app
       - strix_runs:/data/strix_runs
+      # EnIGMA: per-session working directories (attachments and spec files) for local CTF sessions.
+      - enigma_runs:/data/enigma
       # docker.sock mounted so the worker can run Strix sandbox containers.
       # Host-root level access — accepted for single-VM deployment.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -193,6 +195,7 @@ volumes:
   pgdata:
   redisdata:
   strix_runs:
+  enigma_runs:
   agent_data:
   agent_homes:
   agent_control:

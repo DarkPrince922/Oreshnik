@@ -9,17 +9,20 @@ What it will run, in the worst case (a bare Debian/Ubuntu host):
     1. Docker via the official convenience script (https://get.docker.com), the service enabled, the user added to `docker`
     2. python3 / setsid from the distribution (apt) if missing
     3. uv (https://astral.sh/uv) and Strix pinned to the version the panel was verified against, installed for the user
-    4. the Strix sandbox image pulled in advance (it is large; the first scan would otherwise wait for it)
+    4. EnIGMA (the CTF agent of the «Агент» tab): one stdlib-only script at ~/.local/bin/oreshnik-enigma, installed together with Strix
+    5. the Strix sandbox image pulled in advance (it is large; the first scan would otherwise wait for it)
 
-Steps 1–2 need root (root login or `sudo` without a password); 3–4 only need the user. On anything other than Debian/Ubuntu the
+Steps 1–2 need root (root login or `sudo` without a password); 3–5 only need the user. On anything other than Debian/Ubuntu the
 panel does not install system packages: it says what is missing and leaves it to the administrator.
 """
 
+import base64
 import logging
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from app.core.config import settings
 from app.models.runner import Runner, RunnerStatus
@@ -50,6 +53,21 @@ fi
 """
 
 
+ENIGMA_AGENT = Path(__file__).resolve().parent.parent / "enigma" / "agent.py"
+
+
+def enigma_install_script() -> str:
+    """Install the single-file EnIGMA agent as `~/.local/bin/oreshnik-enigma` (stdlib only, nothing to pip install)."""
+    source = ENIGMA_AGENT.read_text(encoding="utf-8")
+    payload = base64.b64encode(source.encode("utf-8")).decode("ascii")
+    return (
+        'mkdir -p "$HOME/.local/bin"\n'
+        f"printf '%s' {q(payload)} | base64 -d > \"$HOME/.local/bin/oreshnik-enigma\"\n"
+        'chmod 755 "$HOME/.local/bin/oreshnik-enigma"\n'
+        '"$HOME/.local/bin/oreshnik-enigma" --version\n'
+    )
+
+
 @dataclass(frozen=True)
 class InstallCommands:
     """The shell snippets that really install things. The defaults are the real installers; tests substitute harmless ones."""
@@ -61,6 +79,7 @@ class InstallCommands:
     setsid: str
     uv: str
     strix: str
+    enigma: str
     pull_image: str
 
 
@@ -86,6 +105,7 @@ $SUDO usermod -aG docker "$(id -un)"
             f"uv tool install --python 3.12 --force {q(f'strix-agent=={version}')}\n"
             "strix --version\n"
         ),
+        enigma=enigma_install_script(),
         pull_image=f"docker pull {q(image)}\n",
     )
 
@@ -123,6 +143,8 @@ def plan(state: RemoteState, commands: InstallCommands) -> list[Step]:
         if not state.uv:
             steps.append(Step("uv", "Установка uv (менеджер Python-инструментов)", commands.uv, False))
         steps.append(Step("strix", f"Установка Strix {settings.strix_version}", commands.strix, False))
+    if not state.enigma:
+        steps.append(Step("enigma", "Установка EnIGMA (CTF-агент, вместе со Strix)", commands.enigma, False))
     if steps and (docker_touched or update_strix):
         steps.append(Step("image", "Загрузка образа песочницы Strix", commands.pull_image, False))
 
@@ -150,6 +172,7 @@ def plan(state: RemoteState, commands: InstallCommands) -> list[Step]:
 class ProvisionOutcome:
     status: RunnerStatus
     detail: str
+    enigma: bool = False
 
 
 def _stream(conn: SshConnection, script: str, emit: Callable[[str], None]) -> int | None:
@@ -213,7 +236,7 @@ def run_provision(runner: Runner, emit: Callable[[str], None], commands: Install
         return ProvisionOutcome(RunnerStatus.offline, exc.message)
     status, detail = describe_state(after)
     emit(("✓ " if status == RunnerStatus.online else "✗ ") + detail)
-    return ProvisionOutcome(status, detail)
+    return ProvisionOutcome(status, detail, after.enigma)
 
 
 class LogBuffer:

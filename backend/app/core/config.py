@@ -242,6 +242,15 @@ class Settings(BaseSettings):
     openhands_version: str = Field(default="1.41.0", pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
     # A listener nobody has sent a byte through for this long is closed on its own.
     agent_listener_idle_seconds: int = Field(default=1800, ge=30)
+    # EnIGMA (CTF-агент, вкладка «Агент»): локально на сервере панели или на SSH-раннере, где он ставится вместе со Strix.
+    enigma_runs_dir: str = "/data/enigma"                 # рабочие каталоги локальных сессий (в воркере)
+    enigma_sandbox_image: str = Field(default="kalilinux/kali-rolling:latest", max_length=300)
+    enigma_sandbox_memory: str = Field(default="2g", pattern=r"^\d{1,6}[bkmgBKMG]?$")
+    enigma_sandbox_cpus: str = Field(default="1", pattern=r"^\d{1,3}(\.\d{1,2})?$")
+    enigma_command_timeout_seconds: int = Field(default=180, ge=5, le=3600)
+    enigma_llm_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+    enigma_max_turns: int = Field(default=40, ge=1, le=200)
+    max_enigma_sessions_per_user: int = 30
 
     # CORS
     # Written as a plain list — CORS_ORIGINS=http://203.0.113.5:5173,http://localhost:5173 — or as JSON. Docker Compose strips

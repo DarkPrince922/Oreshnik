@@ -175,6 +175,7 @@ function ProvisionModal({ runner, onClose, onStarted }: { runner: Runner | null;
             <li>· <span className="text-white">Docker</span> — официальным скриптом get.docker.com, пользователь добавляется в группу <span className="font-mono">docker</span></li>
             <li>· <span className="text-white">python3, util-linux</span> — из пакетов дистрибутива, если их нет</li>
             <li>· <span className="text-white">uv и Strix</span> — для этого пользователя, версия зафиксирована</li>
+            <li>· <span className="text-white">EnIGMA</span> — CTF-агент для вкладки «Агент», ставится в <span className="font-mono">~/.local/bin/oreshnik-enigma</span> вместе со Strix</li>
             <li>· образ песочницы Strix — загружается заранее (он большой)</li>
           </ul>
           <p className="rounded-lg border border-signal-warn/25 bg-signal-warn/10 px-3.5 py-2.5 text-xs leading-relaxed text-signal-warn">
@@ -411,7 +412,10 @@ export default function Runners() {
                         </p>
                       )}
                     </div>
-                    <Badge tone="accent">{KIND_LABEL[r.kind]}</Badge>
+                    <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                      {r.kind === "ssh" && r.enigma_installed && <Badge tone="ok">EnIGMA</Badge>}
+                      <Badge tone="accent">{KIND_LABEL[r.kind]}</Badge>
+                    </div>
                   </div>
 
                   <div className="mt-4 flex items-center gap-2 text-sm text-slate-300">
@@ -476,7 +480,7 @@ export default function Runners() {
           </Field>
 
           {!editing && (
-            <Field label="Тип" hint={{ mock: "Симуляция: токены не тратятся — для отладки панели.", local: "Strix + Docker на сервере панели.", ssh: "Удалённый хост. Панель подключится по SSH (ключом или паролем), попросит сверить отпечаток хоста и сможет установить Docker и Strix." }[form.kind]}>
+            <Field label="Тип" hint={{ mock: "Симуляция: токены не тратятся — для отладки панели.", local: "Strix + Docker на сервере панели.", ssh: "Удалённый хост. Панель подключится по SSH (ключом или паролем), попросит сверить отпечаток хоста и сможет установить Docker, Strix и EnIGMA." }[form.kind]}>
               <select
                 className="field"
                 value={form.kind}

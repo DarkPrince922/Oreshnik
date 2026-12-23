@@ -89,6 +89,10 @@ class FakeHost:
         if docker:
             (bindir / "docker").write_text(DOCKER_STUB)
             (bindir / "docker").chmod(0o755)
+        if strix:
+            # EnIGMA is installed together with Strix; the probe expects it on PATH.
+            (bindir / "oreshnik-enigma").write_text("#!/bin/sh\necho 0.1.0\n")
+            (bindir / "oreshnik-enigma").chmod(0o755)
 
     def docker_calls(self) -> list[str]:
         path = self.home / "docker-calls.log"
