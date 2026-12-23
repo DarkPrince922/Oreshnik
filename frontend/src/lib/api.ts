@@ -955,6 +955,14 @@ export interface EnigmaSessionInput {
   max_turns?: number;
   attachments?: EnigmaAttachmentIn[];
 }
+export interface EnigmaFromScanInput {
+  llm_profile_id: number;
+  llm_model?: string | null;
+  runner_id?: number | null;
+  category: EnigmaCategory;
+  max_turns?: number;
+  flag_format?: string;
+}
 export interface EnigmaEvent {
   seq: number;
   kind: string;
@@ -966,6 +974,8 @@ export const listEnigmaHosts = async () => (await api.get<EnigmaHost[]>(`${EN}/h
 export const listEnigmaSessions = async () => (await api.get<EnigmaSession[]>(`${EN}/sessions`)).data;
 export const getEnigmaSession = async (id: number) => (await api.get<EnigmaSession>(`${EN}/sessions/${id}`)).data;
 export const createEnigmaSession = async (body: EnigmaSessionInput) => (await api.post<EnigmaSession>(`${EN}/sessions`, body)).data;
+export const createEnigmaFromScan = async (scanId: number, body: EnigmaFromScanInput) =>
+  (await api.post<EnigmaSession>(`${EN}/from-scan/${scanId}`, body, { timeout: 120_000 })).data;
 export const startEnigmaSession = async (id: number) => (await api.post<EnigmaSession>(`${EN}/sessions/${id}/start`)).data;
 export const stopEnigmaSession = async (id: number) => (await api.post<EnigmaSession>(`${EN}/sessions/${id}/stop`)).data;
 export const deleteEnigmaSession = (id: number) => api.delete(`${EN}/sessions/${id}`);

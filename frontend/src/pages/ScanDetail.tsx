@@ -7,6 +7,7 @@ import ScanApprovals from "../components/ScanApprovals";
 import AgentsPanel from "../components/AgentsPanel";
 import BudgetBar from "../components/BudgetBar";
 import AnalyzeModal from "../components/agent/AnalyzeModal";
+import EnigmaFromScanModal from "../components/agent/EnigmaFromScanModal";
 import ContinueModal from "../components/ContinueModal";
 import FindingsPanel from "../components/FindingsPanel";
 import LogViewer from "../components/LogViewer";
@@ -83,6 +84,7 @@ function ScanDetailView({ scanId }: { scanId: number }) {
   const location = useLocation();
   const wantsContinue = (location.state as { continue?: boolean } | null)?.continue === true;
   const [analyzeOpen, setAnalyzeOpen] = useState(false);
+  const [enigmaOpen, setEnigmaOpen] = useState(false);
   const tabChosen = useRef(false);
   const scanRef = useRef<Scan | null>(null);
   scanRef.current = scan;
@@ -140,6 +142,7 @@ function ScanDetailView({ scanId }: { scanId: number }) {
 
   // Raw agent transcripts are not shown to viewers (the API refuses them too).
   const canSeeAgents = !hasRole("viewer");
+  const canUseEnigma = hasRole("admin") || user?.agent_access === true;
 
   // Open on the most useful tab once, when the scan first loads: what the agents are doing while it runs,
   // the findings once it is over.
@@ -279,6 +282,11 @@ function ScanDetailView({ scanId }: { scanId: number }) {
                 Разобрать в «Коде»
               </Button>
             )}
+            {canUseEnigma && finished && (scan.findings_total > 0 || !!report) && (
+              <Button onClick={() => setEnigmaOpen(true)} title="Создать CTF-сессию в EnIGMA: отчёт и находки скана будут приложены к заданию">
+                Передать в EnIGMA
+              </Button>
+            )}
             {canModify && contKind && (
               <Button
                 variant="primary"
@@ -335,6 +343,7 @@ function ScanDetailView({ scanId }: { scanId: number }) {
       <ErrorNote message={error} />
       {canSeeAgents && <ScanApprovals scanId={scanId} active={active} />}
       {canSeeAgents && <AnalyzeModal open={analyzeOpen} scanId={scan.id} onClose={() => setAnalyzeOpen(false)} />}
+      {canUseEnigma && <EnigmaFromScanModal open={enigmaOpen} scanId={scan.id} onClose={() => setEnigmaOpen(false)} />}
       {contKind && <ContinueModal scan={scan} kind={contKind} open={continueOpen} onClose={() => setContinueOpen(false)} onContinued={onContinued} />}
 
       <div className="mb-5 mt-8 flex gap-1 border-b border-white/10">

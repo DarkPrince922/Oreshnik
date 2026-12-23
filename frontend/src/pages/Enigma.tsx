@@ -1,5 +1,6 @@
 import clsx from "clsx";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, PageHeader, Spinner, relativeTime } from "../components/ui";
 import {
@@ -31,6 +32,8 @@ function bytesLabel(n: number): string {
 /** «Агент»: EnIGMA — автономный CTF-агент. По умолчанию работает на локальном сервере панели, при желании — на SSH-раннере со Strix. */
 export default function EnigmaPage() {
   const { user, hasRole } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
   const allowed = hasRole("admin") || user?.agent_access === true;
   const [hosts, setHosts] = useState<EnigmaHost[]>([]);
   const [profiles, setProfiles] = useState<LLMProfile[]>([]);
@@ -69,7 +72,13 @@ export default function EnigmaPage() {
         setProfiles(p.filter((item) => item.provider !== "claude"));
         setSessions(s);
         setLoaded(true);
-        if (s.length > 0) setSelectedId(s[0].id);
+        const incoming = location.state as { sessionId?: number; notice?: string | null } | null;
+        if (incoming?.notice) setError(incoming.notice);
+        const wanted = typeof incoming?.sessionId === "number" && s.some((item) => item.id === incoming.sessionId)
+          ? incoming.sessionId
+          : s[0]?.id ?? null;
+        if (wanted !== null) setSelectedId(wanted);
+        if (incoming) navigate(location.pathname, { replace: true, state: null });
       } catch (e) {
         if (alive) {
           setError(errorMessage(e));

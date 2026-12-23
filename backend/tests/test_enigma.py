@@ -2,6 +2,7 @@
 
 import base64
 import json
+import uuid
 
 import pytest
 
@@ -10,9 +11,11 @@ from app.enigma import agent
 from app.models import Provider, Role
 from app.models.enigma import EnigmaEvent, EnigmaSession
 from app.models.runner import RunnerKind, RunnerStatus
+from app.models.scan import Finding, ScanStatus
+from app.services.scan_files import scan_dir
 from app.services.ssh_runner import RemoteState
 from app.worker import tasks
-from tests.conftest import make_profile, make_ssh_runner
+from tests.conftest import make_profile, make_runner, make_scan, make_ssh_runner
 from tests.test_agent import custom_gateway, op_user, openai_profile
 
 
@@ -255,6 +258,84 @@ def test_attachments_are_bounded_and_contents_never_come_back(client, agent_user
         session_body(profile.id, attachments=[{"name": "x", "content_b64": "not base64!!"}]),
     ]:
         assert client.post("/api/enigma/sessions", json=bad, headers=headers).status_code == 422
+
+
+# ── from a scan ────────────────────────────────────────────────────────────
+
+def scan_with_report(user_id: int, *, report: str | None = "# Отчёт\nНайдена SQL-инъекция", finding: bool = True):
+    runner = make_runner(name=f"scan-runner-{uuid.uuid4().hex[:8]}")
+    scan = make_scan(user_id, runner.id, status=ScanStatus.succeeded, targets=["https://shop.example"], instruction="только оплата")
+    run = scan_dir(scan.id) / "strix_runs" / "r1"
+    run.mkdir(parents=True)
+    (run / "run.json").write_text("{}")
+    if report is not None:
+        (run / "penetration_test_report.md").write_text(report)
+    if finding:
+        with SessionLocal() as db:
+            db.add(Finding(
+                scan_id=scan.id, vuln_id="vuln-1", title="SQL-инъекция в /pay", severity="high",
+                target="https://shop.example", endpoint="/pay", method="POST", data={"poc": "' OR 1=1"},
+            ))
+            db.commit()
+    return scan
+
+
+def test_from_scan_attaches_report_and_findings(client, agent_user):
+    user, headers, _ = agent_user
+    profile = openai_profile(user.id)
+    scan = scan_with_report(user.id)
+    r = client.post(
+        f"/api/enigma/from-scan/{scan.id}",
+        json={"llm_profile_id": profile.id, "category": "web", "max_turns": 55, "flag_format": "CTF{...}"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["title"] == f"Скан #{scan.id}: https://shop.example" and out["challenge_name"] == out["title"]
+    assert out["category"] == "web" and out["max_turns"] == 55 and out["flag_format"] == "CTF{...}"
+    assert out["server_info"] == "https://shop.example" and out["attachments"] == ["scan-report.md", "findings.json"]
+    assert "https://shop.example" in out["description"] and "Находок: 1" in out["description"]
+    assert "SQL-инъекция" not in r.text  # contents are stored, not echoed back
+    with SessionLocal() as db:
+        row = db.get(EnigmaSession, out["id"])
+        files = {item["name"]: base64.b64decode(item["content_b64"]) for item in row.attachments}
+    assert "SQL-инъекция" in files["scan-report.md"].decode()
+    findings = json.loads(files["findings.json"])
+    assert findings[0]["title"] == "SQL-инъекция в /pay" and findings[0]["severity"] == "high" and findings[0]["details"] == {"poc": "' OR 1=1"}
+
+
+def test_from_scan_visibility_profiles_and_runner_checks(client, agent_user, fake_host):
+    user, headers, _ = agent_user
+    scan = scan_with_report(user.id)
+    profile = openai_profile(user.id)
+    stranger, stranger_headers = op_user(client, "stranger@example.com")
+    _grant_agent(client, agent_user[2], stranger.id)
+    assert client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": profile.id}, headers=stranger_headers).status_code == 404
+    # Without the Agent tab enabled an operator cannot pass a scan at all.
+    plain, plain_headers = op_user(client, "plain@example.com")
+    assert client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": openai_profile(plain.id).id}, headers=plain_headers).status_code == 403
+    # Admins may pass any scan, with their own profile.
+    admin, admin_headers = op_user(client, "boss@example.com", Role.admin)
+    r = client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": openai_profile(admin.id).id}, headers=admin_headers)
+    assert r.status_code == 201
+    # Profile and runner validation is the same as for a hand-made session.
+    assert client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": make_profile(user.id).id}, headers=headers).status_code == 422
+    assert client.post("/api/enigma/from-scan/9999", json={"llm_profile_id": profile.id}, headers=headers).status_code == 404
+    runner = make_ssh_runner(fake_host, name="r", trusted=True)
+    assert client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": profile.id, "runner_id": runner.id}, headers=headers).status_code == 409
+
+
+def test_from_scan_without_report_uses_findings_and_empty_scan_is_refused(client, agent_user):
+    user, headers, _ = agent_user
+    profile = openai_profile(user.id)
+    scan = scan_with_report(user.id, report=None)
+    r = client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": profile.id}, headers=headers)
+    assert r.status_code == 201 and r.json()["attachments"] == ["findings.json"]
+    assert "отчёт скана не был записан" in r.json()["description"]
+
+    empty = scan_with_report(user.id, report=None, finding=False)
+    r = client.post(f"/api/enigma/from-scan/{empty.id}", json={"llm_profile_id": profile.id}, headers=headers)
+    assert r.status_code == 422 and "нечего передавать" in r.json()["detail"]
 
 
 # ── running a session ──────────────────────────────────────────────────────

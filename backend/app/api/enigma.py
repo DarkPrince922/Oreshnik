@@ -5,6 +5,8 @@ self-contained agent script and a Docker sandbox container). An administrator ca
 EnIGMA is installed there together with Strix, and a session may choose that runner as its host.
 """
 
+import base64
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -17,9 +19,20 @@ from app.core.db import get_db
 from app.models.enigma import EnigmaEvent, EnigmaSession
 from app.models.llm_profile import LLMProfile
 from app.models.runner import Runner, RunnerKind, RunnerStatus
-from app.models.user import User
-from app.schemas.enigma import EnigmaEventOut, EnigmaHostOut, EnigmaSessionCreate, EnigmaSessionOut
+from app.models.scan import Finding, Scan
+from app.models.user import Role, User
+from app.schemas.enigma import (
+    MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS,
+    MAX_ATTACHMENTS_BYTES,
+    EnigmaEventOut,
+    EnigmaFromScan,
+    EnigmaHostOut,
+    EnigmaSessionCreate,
+    EnigmaSessionOut,
+)
 from app.services.llm import validate_model
+from app.services.scan_files import find_run_dir, scan_dir
 from app.worker.tasks import enigma_api_base, enigma_run
 
 log = logging.getLogger("oreshnik.enigma_api")
@@ -80,6 +93,81 @@ def _usable_runner(db: Session, runner_id: int | None) -> Runner | None:
     return runner
 
 
+def _visible_scan(db: Session, user: User, scan_id: int) -> Scan:
+    """Operators may pass only their own scans; admins may pass any scan."""
+    stmt = select(Scan).where(Scan.id == scan_id)
+    if user.role == Role.operator:
+        stmt = stmt.where(Scan.user_id == user.id)
+    scan = db.scalar(stmt)
+    if scan is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Скан не найден")
+    return scan
+
+
+def _scan_attachments(db: Session, scan: Scan) -> tuple[list[tuple[str, bytes]], int, bool]:
+    """The scan's report and stored findings as EnIGMA attachments, kept inside the attachment size limits.
+
+    Returns (files, findings_count, report_too_large). The report goes first so it always gets the space it needs.
+    """
+    findings = list(db.scalars(select(Finding).where(Finding.scan_id == scan.id).order_by(Finding.id)))
+    candidates: list[tuple[str, bytes]] = []
+    report_too_large = False
+    run_dir = find_run_dir(scan_dir(scan.id))
+    report = run_dir / "penetration_test_report.md" if run_dir is not None else None
+    if report is not None and report.is_file() and not report.is_symlink():
+        if report.stat().st_size <= MAX_ATTACHMENT_BYTES:
+            candidates.append(("scan-report.md", report.read_bytes()))
+        else:
+            report_too_large = True
+    if findings:
+        payload = json.dumps(
+            [{
+                "id": f.vuln_id, "title": f.title, "severity": f.severity, "target": f.target,
+                "endpoint": f.endpoint, "method": f.method, "cve": f.cve, "cwe": f.cwe,
+                "cvss": f.cvss, "details": f.data,
+            } for f in findings],
+            ensure_ascii=False, indent=2,
+        ).encode("utf-8")
+        if len(payload) <= MAX_ATTACHMENT_BYTES:
+            candidates.append(("findings.json", payload))
+    files: list[tuple[str, bytes]] = []
+    total = 0
+    for name, data in candidates:
+        if len(files) >= MAX_ATTACHMENTS or total + len(data) > MAX_ATTACHMENTS_BYTES:
+            continue
+        files.append((name, data))
+        total += len(data)
+    return files, len(findings), report_too_large
+
+
+def _scan_description(scan: Scan, files: list[str], findings_count: int, report_too_large: bool) -> str:
+    targets = ", ".join(scan.targets) or "—"
+    lines = [
+        f"Разбери результаты скана #{scan.id} ({targets}).",
+        f"Режим: {scan.scan_mode.value}. Статус: {scan.status.value}. Находок: {findings_count}.",
+        "",
+    ]
+    if files:
+        lines.append("В /work приложены материалы скана:")
+        if "scan-report.md" in files:
+            lines.append("- scan-report.md — отчёт скана.")
+        elif report_too_large:
+            lines.append("- отчёт скана больше 5 МБ и не был приложен; используй находки панели.")
+        else:
+            lines.append("- отчёт скана не был записан; используй находки панели.")
+        if "findings.json" in files:
+            lines.append("- findings.json — находки, как их сохранила панель (id, severity, target, endpoint, details).")
+    else:
+        lines.append("Файлы скана не приложены: отчёта и сохранённых находок нет.")
+    lines += [
+        "",
+        "Изучи отчёт и находки, проверь уязвимости и продолжи эксплуатацию цели. Найденный флаг отправь через submit.",
+    ]
+    if scan.instruction:
+        lines += ["", "Инструкция исходного скана:", scan.instruction]
+    return "\n".join(lines)[:20_000]
+
+
 @router.get("/hosts", response_model=list[EnigmaHostOut])
 def list_hosts(user: User = Depends(require_agent_user), db: Session = Depends(get_db)) -> list[EnigmaHostOut]:
     """Where an EnIGMA session may run: always the local panel server, plus SSH runners provisioned with Strix + EnIGMA."""
@@ -128,6 +216,36 @@ def create_session(
     db.commit()
     db.refresh(session)
     return _out(db, session)
+
+
+@router.post("/from-scan/{scan_id}", response_model=EnigmaSessionOut, status_code=status.HTTP_201_CREATED)
+def create_from_scan(
+    scan_id: int,
+    body: EnigmaFromScan,
+    user: User = Depends(require_agent_user),
+    db: Session = Depends(get_db),
+) -> EnigmaSessionOut:
+    """Create a CTF session for a scan: its report and findings are attached to the challenge automatically."""
+    scan = _visible_scan(db, user, scan_id)
+    files, findings_count, report_too_large = _scan_attachments(db, scan)
+    if not files:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "У скана нет отчёта и находок — нечего передавать в EnIGMA")
+    target = scan.targets[0].strip() if scan.targets else ""
+    name = (f"Скан #{scan.id}: {target}" if target else f"Скан #{scan.id}")[:200]
+    payload = EnigmaSessionCreate(
+        llm_profile_id=body.llm_profile_id,
+        llm_model=body.llm_model,
+        runner_id=body.runner_id,
+        title=name,
+        category=body.category,
+        challenge_name=name,
+        description=_scan_description(scan, [f[0] for f in files], findings_count, report_too_large),
+        server_info=target[:2_000] if target else None,
+        flag_format=body.flag_format,
+        max_turns=body.max_turns,
+        attachments=[{"name": fname, "content_b64": base64.b64encode(data).decode("ascii")} for fname, data in files],
+    )
+    return create_session(payload, user, db)
 
 
 @router.get("/sessions/{session_id}", response_model=EnigmaSessionOut)

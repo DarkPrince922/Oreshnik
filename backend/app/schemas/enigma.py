@@ -63,6 +63,17 @@ class EnigmaSessionCreate(BaseModel):
         return self
 
 
+class EnigmaFromScan(BaseModel):
+    """Create a CTF session from a finished scan: its report and findings become attachments automatically."""
+
+    llm_profile_id: int = Field(gt=0)
+    llm_model: str | None = Field(default=None, max_length=200)
+    runner_id: int | None = Field(default=None, gt=0)  # null = local panel server
+    category: Literal["misc", "pwn", "web", "crypto", "rev", "forensics", "stego", "osint"] = "misc"
+    max_turns: int = Field(default=40, ge=1, le=200)
+    flag_format: str = Field(default="flag{...}", max_length=100)
+
+
 class EnigmaSessionOut(BaseModel):
     id: int
     title: str
