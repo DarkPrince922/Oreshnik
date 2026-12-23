@@ -41,24 +41,31 @@ export default function ContinueModal({
   const newScan = (asNew && !restart) || !inPlaceAllowed;
   const needsInstruction = !restart && instructionRequired(scan);
   const needsProfile = scan.runner_kind !== null && scan.runner_kind !== "mock";
+  const initialBudget = defaultBudget(scan);
 
   const [instruction, setInstruction] = useState("");
-  const [budget, setBudget] = useState(() => defaultBudget(scan));
+  const [budget, setBudget] = useState(initialBudget);
   const [profiles, setProfiles] = useState<LLMProfile[] | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const profileId = choice?.profileId ?? null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Fresh form each time it opens; the profiles are fetched lazily.
+  // Refreshes can replace the scan object while the dialog is open. Keep the user's choice.
   useEffect(() => {
     if (!open) return;
     setInstruction("");
-    setBudget(defaultBudget(scan));
-    setAsNew(false);
+    setBudget(initialBudget);
     setError(null);
     setBusy(false);
-    if (!needsProfile) return;
+  }, [open, scan.id, initialBudget]);
+
+  useEffect(() => {
+    setAsNew(false);
+  }, [open, scan.id]);
+
+  useEffect(() => {
+    if (!open || !needsProfile) return;
     let alive = true;
     listProfiles(true)
       .then((list) => {
@@ -71,7 +78,7 @@ export default function ContinueModal({
     return () => {
       alive = false;
     };
-  }, [open, scan, needsProfile]);
+  }, [open, scan.id, scan.llm_profile_id, scan.llm_model, needsProfile]);
 
   const spent = scan.cost;
   const budgetError = budgetProblem(budget, spent);
@@ -116,8 +123,8 @@ export default function ContinueModal({
           )}
           {restart ? null : newScan ? (
             <>
-              Создаётся <span className="text-slate-200">новый скан</span>, а этот остаётся без изменений. Находки и стоимость в
-              новом скане накопительные — включают то, что найдено здесь.
+              В <span className="text-slate-200">новом скане</span> будут видны только новые действия.
+              Контекст, находки и накопленная стоимость сохранятся. История до продолжения останется здесь.
             </>
           ) : (
             <>

@@ -66,6 +66,12 @@ export function buildFeed(events: readonly ActivityEvent[]): FeedItem[] {
   return feed;
 }
 
+/** A copied run's roster can still contain failures from before the continuation. */
+export function agentsWithActivity(agents: AgentInfo[], events: readonly ActivityEvent[]): AgentInfo[] {
+  const seen = new Set(events.map((event) => event.agent));
+  return agents.filter((agent) => seen.has(agent.id));
+}
+
 export interface AgentNode {
   agent: AgentInfo;
   children: AgentNode[];

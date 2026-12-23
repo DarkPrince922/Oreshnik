@@ -85,6 +85,11 @@ if [ ! -f .env ]; then
   [ -f .env.example ] || fail "Не найден .env.example — запускайте скрипт из папки Oreshnik."
   cp .env.example .env
   chmod 600 .env
+  slots="$(get_env SCAN_WORKER_SLOTS)"
+  if [[ "$slots" =~ ^[1-9][0-9]*$ ]] && (( slots < SAFE_SCANS )); then
+    SAFE_SCANS="$slots"
+  fi
+  set_env SCAN_CONCURRENCY "$SAFE_SCANS"
   ADMIN_PASSWORD_NEW="$(rand_hex 9)"
   set_env ADMIN_PASSWORD "$ADMIN_PASSWORD_NEW"
   # A database that already exists keeps the password it was created with: only a fresh one gets a random password.
@@ -165,11 +170,20 @@ $DOCKER compose up -d --no-build --remove-orphans
 
 say "Жду, пока панель ответит"
 ready=0
+health=""
 for _ in $(seq 1 90); do
-  if curl -fsS -o /dev/null http://localhost:8000/api/health 2>/dev/null; then ready=1; break; fi
+  if health="$(curl -fsS --max-time 3 http://localhost:8000/api/health 2>/dev/null)" &&
+     grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' <<< "$health"; then
+    ready=1
+    break
+  fi
   sleep 2
 done
-[ "$ready" = 1 ] || fail "Панель не ответила за 3 минуты. Посмотрите, что случилось: $DOCKER compose logs backend --tail 50"
+if [ "$ready" != 1 ]; then
+  grep -Eq '"database"[[:space:]]*:[[:space:]]*false' <<< "$health" && warn "PostgreSQL недоступен"
+  grep -Eq '"redis"[[:space:]]*:[[:space:]]*false' <<< "$health" && warn "Redis недоступен"
+  fail "Панель не готова. Посмотрите, что случилось: $DOCKER compose logs backend postgres redis --tail 50"
+fi
 
 ADMIN_EMAIL="$(get_env ADMIN_EMAIL)"
 printf '\n\033[1;32m✓ Oreshnik запущен\033[0m\n\n'

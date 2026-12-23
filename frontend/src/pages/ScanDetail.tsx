@@ -25,6 +25,7 @@ import {
   type Scan,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { agentsWithActivity } from "../lib/activityModel";
 import { continueKind } from "../lib/continueScan";
 import { formatCost, formatDateTime, formatDuration, formatTokens, scanDuration, timesRu } from "../lib/format";
 import { useScanActivity } from "../lib/useScanActivity";
@@ -151,6 +152,11 @@ function ScanDetailView({ scanId }: { scanId: number }) {
   }, [scan, canSeeAgents]);
 
   const activity = useScanActivity(scanId, { enabled: canSeeAgents && (tab === "agents" || active), active });
+  const copied = scan?.parent_scan_id != null || scan?.cost_base != null;
+  const agents = useMemo(
+    () => copied ? agentsWithActivity(activity.agents, activity.events) : activity.agents,
+    [copied, activity.agents, activity.events]
+  );
 
   const now = useNow(active);
   const duration = useMemo(() => (scan ? scanDuration(scan, now) : null), [scan, now]);
@@ -195,7 +201,7 @@ function ScanDetailView({ scanId }: { scanId: number }) {
   }
 
   const tabs: { id: Tab; label: string; count?: number }[] = [
-    ...(canSeeAgents ? [{ id: "agents" as Tab, label: "Агенты", count: activity.agents.length }] : []),
+    ...(canSeeAgents ? [{ id: "agents" as Tab, label: "Агенты", count: agents.length }] : []),
     { id: "log", label: "Лог" },
     { id: "findings", label: "Находки", count: scan.findings_total },
     { id: "report", label: "Отчёт" },
@@ -342,7 +348,7 @@ function ScanDetailView({ scanId }: { scanId: number }) {
       </div>
 
       {tab === "agents" && canSeeAgents && (
-        <AgentsPanel events={activity.events} agents={activity.agents} loaded={activity.loaded} error={activity.error} active={active} />
+        <AgentsPanel events={activity.events} agents={agents} loaded={activity.loaded} error={activity.error} active={active} />
       )}
 
       {tab === "log" && <LogViewer buffer={buffer} state={state} active={active} />}

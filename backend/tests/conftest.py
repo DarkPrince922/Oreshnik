@@ -38,11 +38,11 @@ from app.core.crypto import encrypt  # noqa: E402
 
 
 def _ensure_database() -> None:
-    conninfo = (
-        f"host={settings.postgres_host} port={settings.postgres_port} "
-        f"user={settings.postgres_user} password={settings.postgres_password} dbname=postgres"
-    )
-    with psycopg.connect(conninfo, autocommit=True) as conn:
+    with psycopg.connect(
+        host=settings.postgres_host, port=settings.postgres_port,
+        user=settings.postgres_user, password=settings.postgres_password,
+        dbname="postgres", autocommit=True,
+    ) as conn:
         exists = conn.execute(
             "SELECT 1 FROM pg_database WHERE datname = %s", (settings.postgres_db,)
         ).fetchone()

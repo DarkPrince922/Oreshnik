@@ -1,6 +1,6 @@
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -8,6 +8,7 @@ from app.api.deps import require_admin
 from app.core.db import get_db
 from app.core.security import hash_password
 from app.models.user import Role, User
+from app.models.vast import VastDeployment
 from app.services.agent_listener import revoke_user
 from app.schemas.user import UserCreate, UserOut, UserUpdate
 
@@ -76,9 +77,19 @@ def update_user(
 def delete_user(
     user_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)
 ) -> None:
-    user = _get_or_404(db, user_id)
+    # Serialize account deletion with the reservation in vast.rent().
+    user = db.get(User, user_id, with_for_update=True)
+    if user is None:
+        raise HTTPException(404, "Пользователь не найден")
     if user.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Нельзя удалить собственный аккаунт")
+    pending = db.scalars(select(VastDeployment.label).where(
+        VastDeployment.user_id == user_id,
+        VastDeployment.status != "destroyed",
+        or_(VastDeployment.status != "failed", VastDeployment.instance_id.is_not(None)),
+    ).order_by(VastDeployment.created_at)).all()
+    if pending:
+        raise HTTPException(409, f"Сначала завершите аренду Vast.ai в аккаунте владельца ({', '.join(pending)}).")
     db.delete(user)
     db.commit()
     from_thread.run(revoke_user, user_id)

@@ -1,3 +1,5 @@
+from datetime import timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, true
 from sqlalchemy.exc import IntegrityError
@@ -56,7 +58,8 @@ def _out(s: Schedule) -> ScheduleOut:
         llm_profile_id=s.llm_profile_id,
         llm_profile_name=s.llm_profile.name if s.llm_profile else None,
         llm_model=s.llm_model or (s.llm_profile.model if s.llm_profile else None),
-        next_run_at=s.next_run_at,
+        # Match the UTC instants in next_runs even if the PostgreSQL session uses local time.
+        next_run_at=s.next_run_at.astimezone(timezone.utc) if s.next_run_at else None,
         next_runs=svc.upcoming(s.cron, s.timezone, 3) if s.enabled else [],
         last_run_at=s.last_run_at,
         last_scan_id=s.last_scan_id,

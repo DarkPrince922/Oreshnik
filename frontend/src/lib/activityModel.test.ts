@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { agentColor, agentStatus, buildFeed, buildTree, countSteps, offsetLabel } from "./activityModel";
+import { agentColor, agentStatus, agentsWithActivity, buildFeed, buildTree, countSteps, offsetLabel } from "./activityModel";
 import type { ActivityEvent, AgentInfo } from "./api";
 
 let seq = 0;
@@ -8,6 +8,12 @@ const ev = (over: Partial<ActivityEvent>): ActivityEvent => ({
   seq: seq++, ts: "2026-01-01T10:00:00+00:00", agent: "a", kind: "message", role: null, text: null, tool: null, call_id: null, args: null, summary: null, truncated: false, ...over,
 });
 const agent = (id: string, parent: string | null = null, status = "running"): AgentInfo => ({ id, name: id.toUpperCase(), parent_id: parent, status, error: null });
+
+it("hides agents with only inherited history until they act in this continuation", () => {
+  const roster = [agent("old", null, "failed"), agent("current", "old")];
+  expect(agentsWithActivity(roster, [])).toEqual([]);
+  expect(agentsWithActivity(roster, [ev({ agent: "current" })])).toEqual([roster[1]]);
+});
 
 describe("buildFeed", () => {
   it("merges a call and its output into one step, in order", () => {

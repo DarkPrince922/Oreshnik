@@ -383,32 +383,52 @@ class ActivityTailer:
                 break
         return appended
 
-    def skip_existing(self, run_dir: Path) -> None:
-        """For a continued run: everything already in agents.db belongs to the parent scan.
-
-        The feed of the continuation then starts with *new* activity (the injected instruction first),
-        and the agents that already exist are marked as having had their first user turn, so that
-        instruction is not mistaken for an agent's original task.
-        """
+    def _seek(self, run_dir: Path, after_id: int | None = None) -> bool:
+        """Start past the copied transcript. Never fall back to replaying it on a read error."""
         self._run_dir = run_dir
         db = run_dir / ".state" / "agents.db"
-        if db.is_file():
+        try:
+            conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
             try:
-                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
-                try:
-                    row = conn.execute("select coalesce(max(id), 0) from agent_messages").fetchone()
-                    self._last_id = int(row[0])
-                    self._norm.seen_user.update(a for (a,) in conn.execute("select distinct session_id from agent_messages"))
-                finally:
-                    conn.close()
-            except sqlite3.Error as exc:
-                log.warning("could not skip existing agent history: %s", exc)
+                if after_id is None:
+                    after_id = conn.execute("select coalesce(max(id), 0) from agent_messages").fetchone()[0]
+                self._last_id = after_id
+                self._norm.seen_user.update(str(a) for (a,) in conn.execute(
+                    "select distinct session_id from agent_messages where id <= ?", (after_id,)
+                ))
+                return True
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            self._capped = True
+            log.warning("scan %s: could not skip existing agent history: %s", self.scan_id, exc)
+            return False
+
+    def skip_existing(self, run_dir: Path) -> None:
+        """Save the boundary outside the copied run so a later rebuild sees only this scan's messages."""
+        if self._seek(run_dir):
+            try:
+                path = self.work_dir / ".activity-start"
+                tmp = self.work_dir / ".activity-start.tmp"
+                tmp.write_text(str(self._last_id), encoding="ascii")
+                tmp.replace(path)
+            except OSError as exc:
+                log.warning("scan %s: cannot persist activity boundary: %s", self.scan_id, exc)
+
+    def restore_boundary(self, run_dir: Path) -> bool:
+        """A missing or invalid boundary cannot safely be interpreted as the start of the transcript."""
+        try:
+            after_id = int((self.work_dir / ".activity-start").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            return False
+        return 0 <= after_id <= 2**63 - 1 and self._seek(run_dir, after_id)
 
     def continue_in_place(self, run_dir: Path) -> None:
         """For a scan that is continued in place: its feed already holds the earlier runs, and everything in agents.db so
         far has been copied into it, so carry on after both — sequence numbers continue (the API and the browser
         address events by them) and nothing is written twice."""
-        self.skip_existing(run_dir)
+        if not self._seek(run_dir):
+            return
         path = activity_path(self.scan_id)
         if not path.is_file():
             return

@@ -112,6 +112,46 @@ def _check_profile_alive(db: Session, user: User, session: AgentSession) -> None
     _usable_profile(db, user, session.llm_profile_id)
 
 
+def _submit_turn(
+    db: Session, session: AgentSession, prompt: str, action: str = "message",
+    note: dict | None = None, extra: dict | None = None,
+) -> AgentSessionOut:
+    """Let either publication failure or the worker claim the initiating event, never both."""
+    _claim(db, session)
+    sid = session.id
+    if note is None:
+        seq = agent_service.append_event(db, sid, "user", {"text": prompt})
+    else:
+        seq = agent_service.append_event(db, sid, "action", note)
+    if seq is None:
+        db.rollback()
+        raise HTTPException(409, "История сессии заполнена: начните новую")
+    if note is None and session.turn_count == 0 and session.title == NEW_TITLE:
+        session.title = prompt.strip().splitlines()[0][:80]
+    session.pending_turn_seq = seq
+    db.commit()
+    try:
+        agent_turn_task.delay(sid, prompt, action, extra, seq)
+    except Exception as exc:
+        log.warning("Chat %s: publication of event %s failed (%s)", sid, seq, type(exc).__name__)
+        message = "Очередь задач недоступна. Ход не запущен, попробуйте ещё раз."
+        released = db.scalar(
+            update(AgentSession)
+            .where(AgentSession.id == sid, AgentSession.pending_turn_seq == seq,
+                   AgentSession.status == AgentSessionStatus.running)
+            .values(pending_turn_seq=None, status=AgentSessionStatus.idle, cancel_requested=False,
+                    last_error=message)
+            .returning(AgentSession.id)
+        )
+        if released is not None:
+            agent_service.append_event(db, sid, "turn.error", {"message": message})
+            db.commit()
+            raise HTTPException(503, message) from exc
+        # A lost broker acknowledgement can race successful delivery. Leave claimed turns alone.
+    db.refresh(session)
+    return _out(db, session)
+
+
 @router.get("/health")
 def health(user: User = Depends(require_operator)) -> dict:
     return agent_service.agent_health(user.id)
@@ -242,17 +282,7 @@ def send_message(session_id: int, body: AgentMessage, user: User = Depends(requi
     session = _own_or_404(db, user, session_id)
     _require_enabled()
     _check_profile_alive(db, user, session)
-    _claim(db, session)
-    if agent_service.append_event(db, session.id, "user", {"text": body.text}) is None:
-        session.status = AgentSessionStatus.idle
-        db.commit()
-        raise HTTPException(status.HTTP_409_CONFLICT, "История сессии заполнена: начните новую")
-    if session.turn_count == 0 and session.title == NEW_TITLE:
-        session.title = body.text.strip().splitlines()[0][:80]
-    db.commit()
-    db.refresh(session)
-    agent_turn_task.delay(session.id, body.text)
-    return _out(db, session)
+    return _submit_turn(db, session, body.text)
 
 
 @router.post("/sessions/{session_id}/steer", response_model=AgentSessionOut)
@@ -341,15 +371,7 @@ def run_action(session_id: int, body: AgentAction, user: User = Depends(require_
         if turn_id is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Нечего откатывать")
         extra["revert_before"] = turn_id
-    _claim(db, session)
-    if agent_service.append_event(db, session.id, "action", note) is None:
-        session.status = AgentSessionStatus.idle
-        db.commit()
-        raise HTTPException(status.HTTP_409_CONFLICT, "История сессии заполнена: начните новую")
-    db.commit()
-    db.refresh(session)
-    agent_turn_task.delay(session.id, prompt, body.action, extra)
-    return _out(db, session)
+    return _submit_turn(db, session, prompt, body.action, note, extra)
 
 
 @router.post("/sessions/{session_id}/fork", response_model=AgentSessionOut, status_code=status.HTTP_201_CREATED)
@@ -685,22 +707,23 @@ async def from_scan(scan_id: int, body: AgentFromScan, user: User = Depends(requ
 _WS_POLL_SECONDS = 0.25
 
 
-def _ws_state(token: object, session_id: int, after: int, seen: dict[str, int]) -> tuple[AgentSessionStatus, list[dict]] | None:
-    """(status, new frames) for the session, or None when the token or the session is not valid. `seen` is the revision of each live
-    item already sent; it is updated here."""
+def _ws_state(token: object, session_id: int, after: int, seen: dict[str, int]) -> tuple[AgentSessionStatus, list[dict]] | int:
+    """Return status and frames or a close code. Only an invalid login should log the user out."""
     if not isinstance(token, str):
-        return None
+        return 4401
     try:
         user_id = int(decode_access_token(token)["sub"])
     except (jwt.PyJWTError, KeyError, ValueError):
-        return None
+        return 4401
     with SessionLocal() as db:
         user = db.get(User, user_id)
-        if user is None or not user.is_active or user.role not in (Role.admin, Role.operator):
-            return None
-        session = db.scalar(select(AgentSession).where(AgentSession.id == session_id, AgentSession.user_id == user.id))
+        if user is None or not user.is_active:
+            return 4401
+        if user.role not in (Role.admin, Role.operator):
+            return 4404
+        session = db.scalar(select(AgentSession).where(AgentSession.id == session_id, AgentSession.user_id == user_id))
         if session is None:
-            return None
+            return 4404
         rows = db.scalars(
             select(AgentEvent).where(AgentEvent.session_id == session_id, AgentEvent.seq > after).order_by(AgentEvent.seq).limit(500)
         )
@@ -727,18 +750,13 @@ async def events_socket(ws: WebSocket, session_id: int) -> None:
         await ws.close(code=4401)
         return
     seen: dict[str, int] = {}
-    state = await run_in_threadpool(_ws_state, token, session_id, after, seen)
-    if state is None:
-        await ws.close(code=4401)
-        return
-    seen.clear()  # the check above only proved the token; the first real read below sends the live items
     disconnect = asyncio.create_task(ws.receive_text())  # completes when the client goes away
     last_status = None
     try:
         while True:
             state = await run_in_threadpool(_ws_state, token, session_id, after, seen)
-            if state is None:  # session deleted, user deactivated or demoted
-                await ws.close(code=4404)
+            if isinstance(state, int):
+                await ws.close(code=state)
                 return
             current, frames = state
             if current != last_status:
@@ -756,3 +774,4 @@ async def events_socket(ws: WebSocket, session_id: int) -> None:
         log.debug("agent session %s websocket ended: %s", session_id, exc)
     finally:
         disconnect.cancel()
+        await asyncio.gather(disconnect, return_exceptions=True)

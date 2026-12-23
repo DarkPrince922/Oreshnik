@@ -68,6 +68,8 @@ class AgentSession(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     cancel_requested: Mapped[bool] = mapped_column(default=False)
     next_seq: Mapped[int] = mapped_column(Integer, default=0)
+    # The initiating event is unique within this session. Cleared once a worker claims delivery.
+    pending_turn_seq: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
     # Bumped by the worker for every event of a running turn; a running session that stops beating lost its worker.

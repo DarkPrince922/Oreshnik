@@ -264,6 +264,9 @@ def test_untouched_tuning_passes_only_strixs_own_defaults(tmp_path):
         "STRIX_FORCE_REQUIRED_TOOL_CHOICE": "false", "LLM_MAX_TOOL_CALLS_PER_TURN": "32", "STRIX_CONTEXT_AUTO_COMPACT": "true",
         "STRIX_CONTEXT_FALLBACK_TOKENS": "200000", "STRIX_TOOL_OUTPUT_MAX_TOKENS": "8000", "STRIX_MAX_CONTEXT_IMAGES": "3",
         "STRIX_WEB_SEARCH_PROVIDER": "auto", "STRIX_DEBUG": "false",
+        "STRIX_PAUSE_ON_PROVIDER_QUOTA": "false", "ORESHNIK_STRIX_PROXY": "true",
+        "STRIX_ACTION_APPROVALS": "false", "STRIX_ACTION_APPROVAL_MODE": "auto",
+        "STRIX_ACTION_APPROVAL_TIMEOUT_SECONDS": "300", "STRIX_ACTION_APPROVAL_ON_TIMEOUT": "block",
     }  # no limits, no headers, no keys: nothing that is not set is sent
 
 

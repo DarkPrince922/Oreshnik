@@ -331,6 +331,7 @@ def continue_scan(
             parent_scan_id=scan.id,
             resume_run_name=scan.run_name,
             cost_base=scan.cost or 0.0,
+            tokens_base=scan.total_tokens or 0,
         )
         db.add(child)
         db.commit()
@@ -533,7 +534,8 @@ def get_activity(
     if user.role == Role.viewer:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "История действий агентов недоступна для роли viewer")
     if scan.status in FINAL_STATUSES:
-        _backfill_activity(scan_id)
+        # cost_base survives deletion of the parent (the foreign key then becomes NULL).
+        _backfill_activity(scan_id, copied=scan.parent_scan_id is not None or scan.cost_base is not None)
     lines, next_cursor = tail_from(activity_path(scan_id), cursor, ACTIVITY_PAGE_BYTES)
     events = []
     for line in lines:
@@ -549,21 +551,27 @@ def get_activity(
     )
 
 
-def _backfill_activity(scan_id: int) -> None:
+def _backfill_activity(scan_id: int, *, copied: bool) -> None:
     """Build activity.jsonl from Strix's agents.db for a FINISHED scan that has none.
 
     Covers scans that ran before this feature existed or under an older worker. Only done for finished
     scans: nothing is writing to the database any more, so reading it from the API process is safe.
     An exclusive file lock keeps concurrent requests from writing the same events twice.
     """
-    if activity_path(scan_id).exists() or find_run_dir(scan_dir(scan_id)) is None:
+    if activity_path(scan_id).exists():
+        return
+    run_dir = find_run_dir(scan_dir(scan_id))
+    if run_dir is None:
         return
     lock_path = scan_dir(scan_id) / ".activity.lock"
     try:
         with lock_path.open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not activity_path(scan_id).exists():  # another request may have finished it while we waited
-                ActivityTailer(scan_id).poll()
+                tailer = ActivityTailer(scan_id)
+                if copied and not tailer.restore_boundary(run_dir):
+                    return
+                tailer.poll()
     except OSError as exc:
         log.warning("could not backfill activity for scan %s: %s", scan_id, exc)
 

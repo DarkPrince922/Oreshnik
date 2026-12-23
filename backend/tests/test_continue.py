@@ -351,3 +351,61 @@ def test_normalizer_treats_the_injected_instruction_as_a_user_message_not_a_task
     e = n.convert("root", {"role": "user", "content": "now test the admin area"}, None)
     assert (e["kind"], e["role"]) == ("message", "user")
     assert Normalizer().convert("root", {"role": "user", "content": "now test the admin area"}, None)["kind"] == "task"
+
+
+def test_failed_parent_is_not_replayed_when_child_has_no_new_events(client, operator, mock_runner, monkeypatch):
+    from app.engine import RunResult
+    from app.engine.mock import MockRunner
+
+    parent = create(client, operator, instruction="MOCK:fail").json()
+    assert parent["status"] == "failed"
+    original = client.get(f"/api/scans/{parent['id']}/activity", headers=operator).json()["events"]
+    assert original
+    # The copy exists, but this attempt fails before writing even one message.
+    monkeypatch.setattr(MockRunner, "run", lambda *a, **kw: RunResult(error="No new activity"))
+    child = cont(client, operator, parent["id"]).json()
+    assert child["status"] == "failed" and child["id"] != parent["id"]
+    for _ in range(2):
+        assert client.get(f"/api/scans/{child['id']}/activity", headers=operator).json()["events"] == []
+    assert client.get(f"/api/scans/{parent['id']}/activity", headers=operator).json()["events"] == original
+
+
+def test_rebuilding_a_continuation_keeps_only_its_own_messages(client, operator, mock_runner):
+    parent = create(client, operator, instruction="MOCK:fail").json()
+    assert parent["status"] == "failed"
+    child = cont(client, operator, parent["id"], instruction="new message").json()
+    path = f"/api/scans/{child['id']}/activity"
+    before = client.get(path, headers=operator).json()["events"]
+    assert before[0]["text"] == "new message" and before[0]["kind"] == "message"
+    activity_path(child["id"]).unlink()
+    assert client.get(path, headers=operator).json()["events"] == before
+
+
+def test_new_feed_after_error_keeps_findings_and_subsequent_in_place_history(client, operator, mock_runner):
+    parent = create(client, operator).json()
+    assert parent["findings_total"] > 0
+    failed = cont(client, operator, parent["id"], as_new_scan=False, instruction="MOCK:fail").json()
+    assert failed["id"] == parent["id"] and failed["status"] == "failed"
+
+    child = cont(client, operator, failed["id"]).json()  # no new instruction
+    assert child["id"] != parent["id"] and child["run_name"] == parent["run_name"]
+    assert child["findings_total"] == parent["findings_total"] + 1
+    path = f"/api/scans/{child['id']}/activity"
+    first = client.get(path, headers=operator).json()["events"]
+    assert first and first[0]["seq"] == 0 and first[0]["role"] == "assistant"
+    assert "MOCK:fail" not in json.dumps(first)
+
+    assert cont(client, operator, child["id"], as_new_scan=False, instruction="second").status_code == 200
+    combined = client.get(path, headers=operator).json()["events"]
+    assert combined[:len(first)] == first and combined[len(first)]["text"] == "second"
+    activity_path(child["id"]).unlink()
+    assert client.get(path, headers=operator).json()["events"] == combined
+
+
+def test_missing_legacy_boundary_never_replays_deleted_parent(client, operator, mock_runner):
+    parent = create(client, operator, instruction="MOCK:fail").json()
+    child = cont(client, operator, parent["id"]).json()
+    assert client.delete(f"/api/scans/{parent['id']}", headers=operator).status_code == 204
+    activity_path(child["id"]).unlink()
+    (scan_dir(child["id"]) / ".activity-start").unlink()
+    assert client.get(f"/api/scans/{child['id']}/activity", headers=operator).json()["events"] == []

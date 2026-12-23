@@ -52,7 +52,7 @@ def normalize_cron(expr: str) -> str:
 def get_zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, IsADirectoryError):
         raise ScheduleError(f"Неизвестный часовой пояс: {name}")
 
 

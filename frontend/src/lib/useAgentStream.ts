@@ -12,7 +12,7 @@ export type LiveItems = Record<string, Record<string, unknown>>;
  * `live` / `live_end` (an item still being written, as it is so far, and the end of it). Unlike a scan the stream never "ends" — the session
  * waits for the next message — so the socket stays open and a drop is always followed by a reconnect that resumes from the next unseen event.
  */
-export function useAgentStream(sessionId: number | null) {
+export function useAgentStream(sessionId: number | null, onUnavailable?: () => void) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [live, setLive] = useState<LiveItems>({});
   const [status, setStatus] = useState<AgentSessionStatus>("idle");
@@ -94,6 +94,7 @@ export function useAgentStream(sessionId: number | null) {
         }
         if (event.code === 4404) {
           setState("error");
+          onUnavailable?.(); // the session may have been deleted in another tab
           return;
         }
         setState("connecting");
@@ -108,7 +109,7 @@ export function useAgentStream(sessionId: number | null) {
       clearTimeout(flushTimer);
       socket?.close();
     };
-  }, [sessionId]);
+  }, [sessionId, onUnavailable]);
 
   return { events, live, status, state };
 }

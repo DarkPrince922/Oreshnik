@@ -187,16 +187,29 @@ def model_request(client: httpx.AsyncClient, method: str, endpoint: str, route: 
 
 def list_instances(key: str, label: str) -> list[dict]:
     rows = []
+    seen_tokens = set()
     params = {"select_filters": {"label": {"eq": label}}, "limit": 25}
     while True:
         result = vast(key, "GET", "/api/v1/instances/", params={
             name: value if not isinstance(value, dict) else json.dumps(value)
             for name, value in params.items()
         })
-        rows.extend(row for row in result.get("instances", []) if row.get("label") == label)
-        if not result.get("next_token"):
+        if not isinstance(result, dict) or not isinstance(result.get("instances"), list):
+            raise VastError("Vast.ai не вернул список инстансов")
+        for row in result["instances"]:
+            if not isinstance(row, dict):
+                raise VastError("Некорректный список инстансов Vast.ai")
+            if row.get("label") == label:
+                if type(row.get("id")) is not int or row["id"] <= 0:
+                    raise VastError("Vast.ai не вернул номер инстанса")
+                rows.append(row)
+        token = result.get("next_token")
+        if not token:
             return rows
-        params["after_token"] = result["next_token"]
+        if not isinstance(token, str) or token in seen_tokens:
+            raise VastError("Не удалось получить полный список инстансов Vast.ai")
+        seen_tokens.add(token)
+        params["after_token"] = token
 
 
 async def reconcile(deployment_id: str) -> None:
@@ -207,19 +220,25 @@ async def reconcile(deployment_id: str) -> None:
         if row is None or row.status not in PENDING:
             return
         key = decrypt(row.vast_key_enc)
-        age = datetime.now(timezone.utc) - row.created_at.replace(tzinfo=timezone.utc)
-        try:
-            if row.instance_id is None:
-                # The create request can time out after Vast accepted it. Recover by label, never rent a second GPU.
+        age = datetime.now(timezone.utc) - row.created_at
+        if row.instance_id is None:
+            # A timeout and a missing result both count towards the confirmation deadline.
+            try:
                 found = await asyncio.to_thread(list_instances, key, row.label)
-                if len(found) == 1:
-                    row.instance_id = found[0]["id"]
-                    row.status = "installing"
-                elif age > timedelta(minutes=5):
-                    row.status = "unconfirmed"
-                    row.detail = "Vast.ai не подтвердил аренду. Проверьте раздел Instances перед повторной попыткой."
-                db.commit()
-                return
+                row.detail = "Ожидаем подтверждения аренды Vast.ai"
+            except (VastError, httpx.HTTPError, ValueError):
+                found = []
+                row.detail = "Не удалось получить список инстансов Vast.ai."
+            if len(found) == 1:
+                row.instance_id = found[0]["id"]
+                row.status = "installing"
+                row.detail = "Инстанс арендован. Ожидаем загрузки GGUF."
+            elif age >= timedelta(minutes=5):
+                row.status = "unconfirmed"
+                row.detail = f"Аренда не подтверждена. Проверьте метку {row.label} в разделе Instances на Vast.ai."
+            db.commit()
+            return
+        try:
             result = await asyncio.to_thread(vast, key, "GET", f"/api/v0/instances/{row.instance_id}/", params={"owner": "me"})
             instance = result.get("instances") or {}
             endpoint = instance_endpoint(instance)

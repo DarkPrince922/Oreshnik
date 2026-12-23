@@ -71,7 +71,7 @@ function Chat({
   onChanged: () => void;
   onForked: (s: AgentSession) => void;
 }) {
-  const { events, live, status, state } = useAgentStream(session.id);
+  const { events, live, status, state } = useAgentStream(session.id, onChanged);
   const feed = buildFeed(events, live);
   const blocks = groupSteps(feed);
   const [text, setText] = useState(initialDraft);

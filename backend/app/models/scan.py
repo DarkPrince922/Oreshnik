@@ -82,6 +82,7 @@ class Scan(Base):
     )
     resume_run_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     cost_base: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tokens_base: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     # Continuing the SAME scan (`strix --resume` on its own run): how many times that happened, the seconds it was
     # active before the current run (started_at restarts on every resume), and what each resume asked for.

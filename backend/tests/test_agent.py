@@ -6,6 +6,7 @@ import threading
 import time
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import settings
 from app.core.crypto import encrypt
@@ -359,11 +360,12 @@ def test_the_socket_rejects_a_bad_token_and_a_foreign_session(client, wired):
     a, ha = op_user(client, "a@example.com")
     _, hb = op_user(client, "b@example.com")
     s = new_session(client, ha, openai_profile(a.id))
-    for token in ("nope", hb["Authorization"].split()[1]):
+    for token, code in (("nope", 4401), (hb["Authorization"].split()[1], 4404)):
         with client.websocket_connect(f"/api/agent/sessions/{s['id']}/ws") as ws:
             ws.send_text(json.dumps({"token": token, "from": 0}))
-            with pytest.raises(Exception):
+            with pytest.raises(WebSocketDisconnect) as error:
                 ws.receive_json()
+            assert error.value.code == code
 
 
 # ── questions to the user ──────────────────────────────────────────────────
@@ -1180,3 +1182,89 @@ def test_container_selection_is_derived_from_authenticated_owner(client, wired, 
     send(client, b, two["id"], "hello")
     assert wait_idle(two["id"]).last_error is None
     assert selected == [first.id, second.id]
+
+
+def test_broker_failure_does_not_lock_chat(client, operator, monkeypatch):
+    from app.api import agent
+    from app.main import app
+    from fastapi.testclient import TestClient
+    from kombu.exceptions import OperationalError
+
+    monkeypatch.setattr(settings, "agent_token", TOKEN)
+    user_id = client.get("/api/auth/me", headers=operator).json()["id"]
+    sid = new_session(client, operator, openai_profile(user_id))["id"]
+    path = f"/api/agent/sessions/{sid}"
+
+    def offline(*args, **kwargs):
+        raise OperationalError("test broker offline")
+
+    monkeypatch.setattr(agent.agent_turn_task, "delay", offline)
+    api = TestClient(app, raise_server_exceptions=False)
+    first = api.post(path + "/messages", headers=operator, json={"text": "Test"})
+    status = client.get(path, headers=operator).json()["status"]
+    monkeypatch.setattr(agent.agent_turn_task, "delay", lambda *args: None)
+    retry = api.post(path + "/messages", headers=operator, json={"text": "Retry"})
+    assert first.status_code == 503 and status == "idle" and retry.status_code == 202
+    assert kinds_of(sid) == ["user", "turn.error", "user"]
+
+
+def test_deleted_chat_is_not_an_expired_login(client, operator, monkeypatch):
+    from app.services import agent
+
+    monkeypatch.setattr(settings, "agent_token", TOKEN)
+    user_id = client.get("/api/auth/me", headers=operator).json()["id"]
+    sid = new_session(client, operator, openai_profile(user_id))["id"]
+    path = f"/api/agent/sessions/{sid}"
+    monkeypatch.setattr(agent, "forget_session", lambda *args: None)
+    assert client.delete(path, headers=operator).status_code == 204
+    with client.websocket_connect(path + "/ws") as ws:
+        ws.send_json({"token": operator["Authorization"].split()[1], "from": 0})
+        with pytest.raises(WebSocketDisconnect) as error:
+            ws.receive_json()
+    assert client.get("/api/auth/me", headers=operator).status_code == 200
+    assert error.value.code == 4404
+
+
+def test_failed_action_cannot_run_after_retry_or_twice(client, operator, monkeypatch):
+    from app.api import agent
+
+    monkeypatch.setattr(settings, "agent_token", TOKEN)
+    uid = client.get("/api/auth/me", headers=operator).json()["id"]
+    sid = new_session(client, operator, openai_profile(uid))["id"]
+    path = f"/api/agent/sessions/{sid}/actions"
+    deliveries, turns = [], []
+
+    def lost_ack(*args):
+        deliveries.append(args)
+        raise ConnectionError("lost ack")
+
+    monkeypatch.setattr(agent.agent_turn_task, "delay", lost_ack)
+    monkeypatch.setattr(agent_service, "run_turn", lambda *args: turns.append(args))
+    assert client.post(path, headers=operator, json={"action": "compact"}).status_code == 503
+    monkeypatch.setattr(agent.agent_turn_task, "delay", lambda *args: deliveries.append(args))
+    assert client.post(path, headers=operator, json={"action": "compact"}).status_code == 202
+    agent.agent_turn_task(*deliveries[0])
+    assert not turns
+    agent.agent_turn_task(*deliveries[1])
+    agent.agent_turn_task(*deliveries[1])
+    assert len(turns) == 1
+
+
+def test_lost_ack_does_not_unlock_a_turn_the_worker_already_claimed(client, operator, monkeypatch):
+    from app.api import agent
+
+    monkeypatch.setattr(settings, "agent_token", TOKEN)
+    uid = client.get("/api/auth/me", headers=operator).json()["id"]
+    sid = new_session(client, operator, openai_profile(uid))["id"]
+    path = f"/api/agent/sessions/{sid}/messages"
+    turns = []
+
+    def worker_first(*args):
+        agent.agent_turn_task(*args)
+        raise ConnectionError("lost ack")
+
+    monkeypatch.setattr(agent.agent_turn_task, "delay", worker_first)
+    monkeypatch.setattr(agent_service, "run_turn", lambda *args: turns.append(args))
+    assert client.post(path, headers=operator, json={"text": "Test"}).status_code == 202
+    assert client.post(path, headers=operator, json={"text": "Retry"}).status_code == 409
+    assert len(turns) == 1 and kinds_of(sid) == ["user"]

@@ -21,6 +21,7 @@ from app.schemas.costs import CostDay, CostPeriods, CostScan, CostSummary, CostU
 router = APIRouter(prefix="/api/costs", tags=["costs"])
 
 OWN_COST = func.greatest(func.coalesce(Scan.cost, 0.0) - func.coalesce(Scan.cost_base, 0.0), 0.0)
+OWN_TOKENS = func.greatest(func.coalesce(Scan.total_tokens, 0) - func.coalesce(Scan.tokens_base, 0), 0)
 BOOKED_AT = func.coalesce(Scan.finished_at, Scan.started_at, Scan.created_at)
 
 
@@ -70,7 +71,7 @@ def cost_summary(
 
     day = func.date(func.timezone("UTC", BOOKED_AT))
     rows = db.execute(
-        select(day, func.coalesce(func.sum(OWN_COST), 0.0), func.count(), func.coalesce(func.sum(Scan.total_tokens), 0))
+        select(day, func.coalesce(func.sum(OWN_COST), 0.0), func.count(), func.sum(OWN_TOKENS))
         .where(scope, BOOKED_AT >= window_start)
         .group_by(day)
     ).all()

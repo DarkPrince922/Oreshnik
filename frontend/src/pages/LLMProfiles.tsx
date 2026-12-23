@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Modal, PageHeader, Spinner, rise, stagger } from "../components/ui";
 import {
@@ -42,17 +42,21 @@ export default function LLMProfiles() {
 
   // "Загрузить модели": a model list fetched from the provider, offered as datalist
   // options alongside the preset's own suggestions — the field stays free text either way.
-  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  // null means that saving must leave the profile's stored list alone.
+  const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
+  const modelsRequest = useRef(0);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  // True once a list was loaded in THIS form session: only then it is sent with «Сохранить». (Editing a profile and retyping the key
-  // must never wipe the list it already has, so an untouched form sends no list at all.)
-  const [modelsLoaded, setModelsLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState<number | null>(null);
   const resetFetchedModels = () => {
-    setFetchedModels([]);
-    setModelsLoaded(false);
+    modelsRequest.current++;
+    setFetchedModels(null);
+    setModelsBusy(false);
     setModelsError(null);
+  };
+  const closeForm = () => {
+    resetFetchedModels();
+    setOpen(false);
   };
 
   const reload = useCallback(async () => {
@@ -94,6 +98,7 @@ export default function LLMProfiles() {
   });
 
   const doFetchModels = async () => {
+    const request = ++modelsRequest.current;
     setModelsError(null);
     setModelsBusy(true);
     try {
@@ -104,14 +109,13 @@ export default function LLMProfiles() {
         base_url: form.provider === "custom" ? form.base_url.trim() || null : null,
         ...(key ? { api_key: key } : reuseProfile ? { profile_id: editing.id } : {}),
       });
-      setFetchedModels(list);
-      setModelsLoaded(true);
       if (saved) void reload(); // the server already kept it for this profile: the card shows the new count
+      if (request === modelsRequest.current) setFetchedModels(list);
     } catch (e) {
-      setFetchedModels([]);
-      setModelsError(errorMessage(e));
+      // A failed refresh doesn't invalidate the last successful list from this form.
+      if (request === modelsRequest.current) setModelsError(errorMessage(e));
     } finally {
-      setModelsBusy(false);
+      if (request === modelsRequest.current) setModelsBusy(false);
     }
   };
 
@@ -141,13 +145,13 @@ export default function LLMProfiles() {
           model: form.model,
           base_url,
           ...(form.api_key.trim() ? { api_key: form.api_key } : {}),
-          ...(modelsLoaded ? { models: fetchedModels } : {}),
+          ...(fetchedModels !== null ? { models: fetchedModels } : {}),
         });
       } else {
-        await createProfile({ name: form.name, provider: form.provider, model: form.model, base_url, api_key: form.api_key, ...(modelsLoaded ? { models: fetchedModels } : {}) });
+        await createProfile({ name: form.name, provider: form.provider, model: form.model, base_url, api_key: form.api_key, ...(fetchedModels !== null ? { models: fetchedModels } : {}) });
       }
       setForm((f) => ({ ...f, api_key: "" })); // don't keep the secret in memory
-      setOpen(false);
+      closeForm();
       await reload();
     } catch (err) {
       setFormError(errorMessage(err));
@@ -235,7 +239,7 @@ export default function LLMProfiles() {
         </motion.div>
       )}
 
-      <Modal open={open} onClose={() => setOpen(false)} title={editing ? "Изменить профиль" : "Новый профиль"}>
+      <Modal open={open} onClose={closeForm} title={editing ? "Изменить профиль" : "Новый профиль"}>
         <form onSubmit={submit} className="space-y-4">
           <Field label="Название">
             <input className="field" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Рабочий Claude" required maxLength={100} />
@@ -289,7 +293,7 @@ export default function LLMProfiles() {
           <Field label="Модель" hint={modelHint(form.provider, form.model)}>
             <input className="field font-mono" list="model-suggestions" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder={preset?.model_placeholder} required maxLength={200} />
             <datalist id="model-suggestions">
-              {mergeModelOptions(preset?.suggestions ?? [], [...fetchedModels, ...(editing?.models ?? [])]).map((s) => <option key={s} value={s} />)}
+              {mergeModelOptions(preset?.suggestions ?? [], [...(fetchedModels ?? []), ...(editing?.models ?? [])]).map((s) => <option key={s} value={s} />)}
             </datalist>
           </Field>
 
@@ -304,7 +308,7 @@ export default function LLMProfiles() {
             >
               Загрузить модели
             </Button>
-            {!modelsBusy && !modelsError && fetchedModels.length > 0 && (
+            {!modelsBusy && !modelsError && fetchedModels && fetchedModels.length > 0 && (
               <span className="text-[11px] text-slate-500">
                 Загружено {fetchedModels.length} — все сохранятся в профиле и появятся в выборе при запуске скана. В поле «Модель» — модель по умолчанию.
               </span>
@@ -314,7 +318,7 @@ export default function LLMProfiles() {
 
           <ErrorNote message={formError} />
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" onClick={() => setOpen(false)}>Отмена</Button>
+            <Button type="button" onClick={closeForm}>Отмена</Button>
             <Button type="submit" variant="primary" loading={busy}>{editing ? "Сохранить" : "Создать"}</Button>
           </div>
         </form>

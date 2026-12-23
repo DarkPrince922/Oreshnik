@@ -104,7 +104,8 @@ def rent(body: RentIn, user: Admin, db: DB) -> dict:
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     # Serialize rent attempts by this account and persist the request before contacting Vast.
-    db.scalar(select(User.id).where(User.id == user.id).with_for_update())
+    if db.scalar(select(User.id).where(User.id == user.id).with_for_update()) is None:
+        raise HTTPException(401, "Аккаунт удалён")
     deployment_id = body.request_id.hex
     existing = db.get(VastDeployment, deployment_id)
     if existing is not None:
@@ -170,19 +171,23 @@ def destroy(deployment_id: str, user: Admin, db: DB) -> dict:
     if row.status == "renting":
         raise HTTPException(409, "Дождитесь подтверждения Vast.ai")
     key = decrypt(row.vast_key_enc)
-    try:
-        if row.instance_id is None and row.status == "unconfirmed":
+    if row.instance_id is None and row.status == "unconfirmed":
+        try:
             found = vast.list_instances(key, row.label)
-            if len(found) > 1:
-                raise vast.VastError("Vast.ai вернул несколько инстансов. Проверьте раздел Instances.")
-            if found:
-                row.instance_id = found[0]["id"]
-        if row.instance_id is not None:
-            vast.vast(key, "DELETE", f"/api/v0/instances/{row.instance_id}/")
-    except vast.VastError as exc:
-        cause = exc.__cause__
-        if not isinstance(cause, httpx.HTTPStatusError) or cause.response.status_code != 404:
+        except vast.VastError as exc:
             raise HTTPException(502, str(exc)) from exc
+        if len(found) > 1:
+            raise HTTPException(409, "Vast.ai вернул несколько инстансов. Проверьте раздел Instances.")
+        if found:
+            row.instance_id = found[0]["id"]
+    if row.instance_id is not None:
+        try:
+            vast.vast(key, "DELETE", f"/api/v0/instances/{row.instance_id}/")
+        except vast.VastError as exc:
+            # Only a 404 for this exact instance confirms it is already gone.
+            cause = exc.__cause__
+            if not isinstance(cause, httpx.HTTPStatusError) or cause.response.status_code != 404:
+                raise HTTPException(502, str(exc)) from exc
     if row.profile_id is not None:
         profile = db.get(LLMProfile, row.profile_id)
         if profile is not None:

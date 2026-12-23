@@ -165,3 +165,32 @@ def test_a_scan_with_the_per_day_count_includes_free_scans(client, operator, run
     spend(uid, runner.id, 2.0, when=day(0))
     today = summary(client, operator)["per_day"][-1]
     assert today["scans"] == 2 and today["cost"] == 2.0
+
+
+def test_costs_only_charge_new_tokens_in_continuation(client, operator):
+    runner = make_runner()
+    result = client.post("/api/scans", headers=operator, json={
+        "runner_id": runner.id, "targets": ["https://example.test"], "instruction": "MOCK:cost"
+    })
+    assert result.status_code == 201, result.text
+    parent = result.json()
+    result = client.post(f"/api/scans/{parent['id']}/continue", headers=operator,
+                         json={"as_new_scan": True, "instruction": "MOCK:cost"})
+    assert result.status_code == 201, result.text
+    child = result.json()
+    assert 0 < parent["total_tokens"] < child["total_tokens"]
+    summary = client.get("/api/costs", headers=operator).json()
+    assert summary["periods"]["all_time"] == child["cost"]
+    assert summary["tokens"] == child["total_tokens"], (
+        parent["total_tokens"], child["total_tokens"], summary["tokens"]
+    )
+
+
+def test_token_baseline_is_independent_of_parent_and_window(client, operator, runner):
+    uid = me(client, operator)
+    make_scan(uid, runner.id, status=ScanStatus.succeeded, total_tokens=500, finished_at=day(31))
+    make_scan(uid, runner.id, status=ScanStatus.succeeded, total_tokens=750, tokens_base=500, finished_at=day(1))
+    make_scan(uid, runner.id, status=ScanStatus.succeeded, total_tokens=880, tokens_base=750, finished_at=day(0))
+    make_scan(uid, runner.id, status=ScanStatus.failed, total_tokens=0, tokens_base=880, finished_at=day(0))
+    assert summary(client, operator, days=30)["tokens"] == 380
+    assert summary(client, operator, days=1)["tokens"] == 130

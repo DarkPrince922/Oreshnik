@@ -10,7 +10,7 @@ import pytest
 
 from app.core.db import SessionLocal
 from app.models import Runner, RunnerStatus
-from app.services import provision
+from app.services import provision, ssh_runner
 from app.services.provision import InstallCommands, PRELUDE, ProvisionError, default_commands, plan
 from app.services.ssh_runner import RemoteState, describe_state, parse_probe
 from app.worker.tasks import runner_provision
@@ -112,6 +112,23 @@ def test_the_probe_output_is_understood():
 
 
 # ── running it, against a real SSH server and harmless installers ───────
+
+@pytest.fixture
+def fake_host(fake_host, monkeypatch):
+    """Model the Ubuntu machine in these tests independently of the OS and uid running pytest."""
+    parse = ssh_runner.parse_probe
+
+    def parse_fake_host(output):
+        state = parse(output)
+        state.os_id, state.os_version = "ubuntu", "24.04"
+        state.can_root = True
+        return state
+
+    monkeypatch.setattr(ssh_runner, "parse_probe", parse_fake_host)
+    # The fixture reports this version. The ready-host cases expect it to be up to date.
+    monkeypatch.setattr(provision.settings, "strix_version", "1.7.0")
+    return fake_host
+
 
 def harmless_commands() -> InstallCommands:
     """Install into the fake host's home instead of the real machine."""

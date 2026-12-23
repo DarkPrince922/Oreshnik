@@ -686,10 +686,24 @@ def _ops_fail_all_hosts(ops_run_id: int, note: str, *, status: OpsHostStatus = O
 
 
 @celery.task(name="oreshnik.agent_turn")
-def agent_turn(session_id: int, prompt: str, action: str = "message", extra: dict | None = None) -> None:
+def agent_turn(session_id: int, prompt: str, action: str = "message", extra: dict | None = None,
+               pending_seq: int | None = None) -> None:
     """One action of a session (a message, compact, shell command, review, revert): stream the isolated container's events into its history."""
     from app.services import agent as agent_service
 
+    if pending_seq is not None:  # Already queued tasks predate per-turn delivery tracking.
+        from app.models.agent import AgentSession, AgentSessionStatus
+
+        with SessionLocal.begin() as db:
+            claimed = db.scalar(
+                update(AgentSession)
+                .where(AgentSession.id == session_id, AgentSession.pending_turn_seq == pending_seq,
+                       AgentSession.status == AgentSessionStatus.running)
+                .values(pending_turn_seq=None, heartbeat_at=_utcnow())
+                .returning(AgentSession.id)
+            )
+            if claimed is None:
+                return  # duplicate, a late delivery after publication failed, or a stale turn
     agent_service.run_turn(SessionLocal, session_id, prompt, action, extra)
 
 
@@ -712,6 +726,7 @@ def reap_stale_agent_turns() -> int:
             message = "Воркер потерян: ход прерван"
             agent_service.append_event(db, session.id, "turn.error", {"message": message})
             session.status = AgentSessionStatus.idle
+            session.pending_turn_seq = None
             session.last_error = message
             session.cancel_requested = False
             agent_service.live_delete(db, session.id)  # what it was in the middle of writing is not going to be finished
