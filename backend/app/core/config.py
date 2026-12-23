@@ -245,7 +245,7 @@ class Settings(BaseSettings):
     # EnIGMA (CTF-агент, вкладка «Агент»): локально на сервере панели или на SSH-раннере, где он ставится вместе со Strix.
     enigma_runs_dir: str = "/data/enigma"                 # рабочие каталоги локальных сессий (в воркере)
     enigma_sandbox_image: str = Field(default="kalilinux/kali-rolling:latest", max_length=300)
-    enigma_sandbox_memory: str = Field(default="2g", pattern=r"^\d{1,6}[bkmgBKMG]?$")
+    enigma_sandbox_memory: str = Field(default="1g", pattern=r"^\d{1,6}[bkmgBKMG]?$")
     enigma_sandbox_cpus: str = Field(default="1", pattern=r"^\d{1,3}(\.\d{1,2})?$")
     enigma_command_timeout_seconds: int = Field(default=180, ge=5, le=3600)
     enigma_llm_timeout_seconds: int = Field(default=300, ge=10, le=3600)
@@ -253,7 +253,7 @@ class Settings(BaseSettings):
     max_enigma_sessions_per_user: int = 30
     # Одновременно выполняющиеся CTF-сессии: на аккаунт, на локальном сервере панели и на одном SSH-раннере.
     enigma_max_active_per_user: int = Field(default=1, ge=1, le=50)
-    enigma_max_active_local: int = Field(default=2, ge=1, le=64)
+    enigma_max_active_local: int = Field(default=1, ge=1, le=64)
     enigma_max_active_per_runner: int = Field(default=2, ge=1, le=128)
     # Сессия без событий столько секунд считается потерянной (воркер пропал) и освобождает слот.
     enigma_stale_seconds: int = Field(default=900, ge=60, le=86400)

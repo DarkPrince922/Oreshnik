@@ -420,6 +420,10 @@ def _started_ok(client, headers, session_id: int, monkeypatch) -> int:
 
 
 def test_one_running_session_per_user_and_local_slots_are_shared(client, agent_user, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "enigma_max_active_per_user", 1)
+    monkeypatch.setattr(settings, "enigma_max_active_local", 2)
     user, headers, admin_headers = agent_user
     profile = openai_profile(user.id)
     first = client.post("/api/enigma/sessions", json=session_body(profile.id, challenge_name="one"), headers=headers).json()
