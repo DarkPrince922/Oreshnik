@@ -53,7 +53,7 @@ services:
       # backend binds only the `listener-private` alias of the default bridge — never the per-user agent bridges.
       # AGENT_LISTENER_PORTS in .env is the matching toggle the API checks; leave it empty to turn the feature off
       # without editing this file (nothing is bound until a session opens a port).
-      - "4444-4450:4444-4450"
+      - "4444-5000:4444-5000"
     depends_on:
       agent-manager:
         condition: service_healthy

@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
     ports: !override
       - "127.0.0.1:8000:8000"
-      - "4444-4450:4444-4450"
+      - "4444-5000:4444-5000"
 
   worker:
     restart: unless-stopped

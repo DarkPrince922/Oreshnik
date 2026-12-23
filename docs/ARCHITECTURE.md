@@ -1257,7 +1257,7 @@ outside world ──TCP:4444──> backend (published, default Compose network)
                                     ↑ opened only by an explicit API call, for one session, one port, at a time
 ```
 
-- **A fixed range, not a free-for-all.** `AGENT_LISTENER_PORTS` (`.env`, e.g. `4444-4450`) is both the range `docker-compose.yml` publishes on
+- **A fixed range, not a free-for-all.** `AGENT_LISTENER_PORTS` (`.env`, e.g. `4444-5000`) is both the range `docker-compose.yml` publishes on
   `backend`'s own host ports *and* the range the API itself will open — the same variable, so they cannot drift apart. Empty = the feature is off
   (`503` from every listener call); the ports stay published either way (nothing is bound to them until opened), so turning the feature off again
   needs only the `.env` change, no rebuild.
