@@ -16,7 +16,9 @@ import { formatBytes, joinPath, parentPath } from "../../lib/files";
 import { Button, ErrorNote, Modal, Spinner } from "../ui";
 
 /** The files of a session's working folder: browse, read, download, upload, clone a repository, take everything as a zip. */
-export default function FilesModal({ open, session, onClose }: { open: boolean; session: AgentSession; onClose: () => void }) {
+export default function FilesModal({ open, session, initialFile, onClose }: {
+  open: boolean; session: AgentSession; initialFile?: string; onClose: () => void;
+}) {
   const [path, setPath] = useState("");
   const [listing, setListing] = useState<AgentFileListing | null>(null);
   const [preview, setPreview] = useState<{ path: string; data: AgentFilePreview } | null>(null);
@@ -29,10 +31,10 @@ export default function FilesModal({ open, session, onClose }: { open: boolean; 
     async (target: string) => {
       setBusy("list");
       setError(null);
+      setPreview(null);
       try {
         setListing(await listAgentFiles(session.id, target));
         setPath(target);
-        setPreview(null);
       } catch (e) {
         setError(errorMessage(e));
       } finally {
@@ -43,8 +45,29 @@ export default function FilesModal({ open, session, onClose }: { open: boolean; 
   );
 
   useEffect(() => {
-    if (open) void load("");
-  }, [open, load]);
+    if (!open) return;
+    if (!initialFile) {
+      void load("");
+      return;
+    }
+    let alive = true;
+    const directory = parentPath(initialFile);
+    setBusy("read");
+    setError(null);
+    setListing(null);
+    setPreview(null);
+    setPath(directory);
+    void Promise.all([listAgentFiles(session.id, directory), readAgentFile(session.id, initialFile)])
+      .then(([listing, data]) => {
+        if (alive) {
+          setListing(listing);
+          setPreview({ path: initialFile, data });
+        }
+      })
+      .catch((e) => { if (alive) setError(errorMessage(e)); })
+      .finally(() => { if (alive) setBusy(null); });
+    return () => { alive = false; };
+  }, [open, initialFile, load, session.id]);
 
   const run = async (what: string, fn: () => Promise<void>) => {
     setBusy(what);
