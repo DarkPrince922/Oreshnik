@@ -1,6 +1,7 @@
 """Single-process, session-owned TCP listeners: the host-published port range (Compose) is proxied, on request, to the same
-port inside the owner's agent container. The backend binds only the `listener-private` alias on the default Compose network,
-so listening sockets are reachable from outside through the published ports but never from per-user agent bridges."""
+port inside the owner's agent container. Inside the backend container the listener binds 0.0.0.0: Docker may publish a host
+port through any network interface the backend is attached to (including a per-user agent bridge), so binding a single
+interface breaks external access once the backend joins that user's network."""
 import asyncio
 import logging
 import re
@@ -17,7 +18,7 @@ log = logging.getLogger("oreshnik.agent_listener")
 
 _RANGE_RE = re.compile(r"^(\d{1,5})-(\d{1,5})$")
 AGENT_HOST = "127.0.0.1"  # standalone loopback test fixture only
-BIND_HOST = "listener-private"  # Compose alias on the panel bridge only, never on a user bridge
+BIND_HOST = "0.0.0.0"  # the host-facing side of the pipe; a test overrides this (and AGENT_HOST) to tell the two apart on one machine
 PIPE_CHUNK = 65536
 
 

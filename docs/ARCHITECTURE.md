@@ -1263,8 +1263,9 @@ outside world ──TCP:4444──> backend (published, default Compose network)
   needs only the `.env` change, no rebuild.
 - **Opened per session, not per deploy.** `POST /api/agent/sessions/{id}/listener {port}` picks one port out of the range and starts an
   `asyncio` TCP proxy in the **backend** process (`app/services/agent_listener.py`) between the host-published port and
-  the owning user’s agent on that port, using the Docker DNS name returned by the manager. Inside the backend container it binds only the
-  `listener-private` alias on the default Compose network, so the socket is not reachable from per-user agent bridges.
+  the owning user’s agent on that port, using the Docker DNS name returned by the manager. Inside the backend container it binds
+  `0.0.0.0`: Docker may publish the host port through any network interface the backend is attached to (including a per-user agent
+  bridge), so binding one interface breaks external access once that user's agent container is started.
   It is a dumb byte pipe both ways; it does not look inside the connection. `DELETE` closes it; `GET` reports it (also folded into
   `AgentSessionOut.listener_port`, shown in the session's settings in the panel). One port per session at a time — opening a second closes the first.
 - **The agent, not the panel, listens.** The proxy does not create a socket inside the container: the agent itself has to bind that port
