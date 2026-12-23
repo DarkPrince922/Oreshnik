@@ -55,6 +55,22 @@ def check_runner_usable(runner: Runner) -> None:
             raise ScanRequestError(422, "Ключ хоста SSH-раннера не подтверждён — подтвердите отпечаток на странице «Раннеры»")
 
 
+def default_runner_for(db: Session, user: User) -> Runner:
+    """The user's own runner of the panel's default kind; a clear error when they have none."""
+    try:
+        wanted = RunnerKind(settings.default_runner)
+    except ValueError:
+        wanted = RunnerKind.mock
+    runner = db.scalar(
+        select(Runner).where(Runner.kind == wanted, Runner.owner_id == user.id).order_by(Runner.id)
+    )
+    if runner is None:
+        raise ScanRequestError(
+            422, "Нет доступного раннера — добавьте и установите раннер в разделе «Раннеры»"
+        )
+    return runner
+
+
 def resolve_request(
     db: Session,
     user: User,
@@ -77,17 +93,11 @@ def resolve_request(
         )
 
     if runner_id is not None:
-        runner = db.get(Runner, runner_id)
+        runner = db.scalar(select(Runner).where(Runner.id == runner_id, Runner.owner_id == user.id))
         if runner is None:
             raise ScanRequestError(404, "Раннер не найден")
     else:
-        try:
-            wanted = RunnerKind(settings.default_runner)
-        except ValueError:
-            wanted = RunnerKind.mock
-        runner = db.scalar(select(Runner).where(Runner.kind == wanted).order_by(Runner.id))
-        if runner is None:
-            raise ScanRequestError(422, "Нет доступного раннера — создайте его в разделе «Раннеры»")
+        runner = default_runner_for(db, user)
     check_runner_usable(runner)
     if runner.kind == RunnerKind.ssh and any(kind == TargetKind.path for _, kind in classified):
         raise ScanRequestError(

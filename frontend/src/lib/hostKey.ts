@@ -41,7 +41,9 @@ export function groupFingerprint(fp: string): string {
 }
 
 /** What the card offers for an SSH runner, so the page does not carry that logic in its markup. */
-export function sshActions(r: Pick<Runner, "status" | "ssh_host_key_fingerprint" | "ssh_host_key_pending_fingerprint">) {
+export function sshActions(
+  r: Pick<Runner, "status" | "ssh_host_key_fingerprint" | "ssh_host_key_pending_fingerprint"> & { agent_installed?: boolean },
+) {
   const state = hostKeyState(r);
   const busy = r.status === "provisioning";
   return {
@@ -49,7 +51,8 @@ export function sshActions(r: Pick<Runner, "status" | "ssh_host_key_fingerprint"
     canCheck: !busy,
     canConfirm: state === "pending" && !busy,
     canForget: (state === "trusted" || state === "changed") && !busy,
-    canInstall: state === "trusted" && !busy && r.status !== "online",
+    // An online runner whose «Код» is missing can be installed again (the plan only adds what is missing).
+    canInstall: state === "trusted" && !busy && (r.status !== "online" || r.agent_installed === false),
     busy,
   };
 }

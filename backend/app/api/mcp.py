@@ -156,11 +156,20 @@ def delete_server(server_id: int, user: User = Depends(require_operator), db: Se
 @router.post("/{server_id}/check", response_model=McpOut)
 def check_server(server_id: int, user: User = Depends(require_operator), db: Session = Depends(get_db)) -> McpOut:
     """Start the server in the agent container the way a session would and list its tools."""
+    from app.core.config import settings
+    from app.services import agent_runner
     from app.services.agent import AgentError, check_mcp
 
     server = _get(db, user, server_id)
+    selection = agent_runner.select_runner(db, user)
+    if selection.status == "ready" and selection.runner is not None:
+        runner_id = selection.runner.id
+    elif not settings.agent_manager_socket and settings.is_dev:
+        runner_id = None
+    else:
+        raise HTTPException(status.HTTP_409_CONFLICT, selection.detail)
     try:
-        result = check_mcp(user.id, agent_payload(server), timeout=server.startup_timeout_sec + 60)
+        result = check_mcp(user.id, agent_payload(server), timeout=server.startup_timeout_sec + 60, runner_id=runner_id)
     except AgentError as exc:
         result = {"ok": False, "tools": [], "error": str(exc)}
     server.last_check = {**result, "at": datetime.now(timezone.utc).isoformat()}

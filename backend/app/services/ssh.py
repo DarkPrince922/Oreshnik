@@ -244,6 +244,7 @@ class SshConnection:
         self._loop: _LoopThread | None = None
         self._conn: asyncssh.SSHClientConnection | None = None
         self._sftp: asyncssh.SFTPClient | None = None
+        self._tunnel_server: asyncio.AbstractServer | None = None
 
     # -- lifecycle
     def open(self) -> "SshConnection":
@@ -301,10 +302,18 @@ class SshConnection:
         )
 
     def close(self) -> None:
-        loop, conn = self._loop, self._conn
-        self._conn = self._sftp = None
+        loop, conn, server = self._loop, self._conn, self._tunnel_server
+        self._conn = self._sftp = self._tunnel_server = None
         if loop is None:
             return
+        try:
+            if server is not None:
+                async def _stop_server() -> None:
+                    server.close()
+                    await server.wait_closed()
+                loop.call(_stop_server(), 2)
+        except Exception:
+            pass
         try:
             if conn is not None:
                 conn.close()
@@ -355,6 +364,58 @@ class SshConnection:
         process = self._call(go(), 30)
         assert self._loop is not None
         return RemoteProcess(self._loop, process)
+
+    # -- port forwarding (direct-tcpip) -------------------------------------------------------------
+    def forward_tcp(self, remote_host: str, remote_port: int) -> int:
+        """Open a local loopback TCP port that forwards every connection to `remote_host:remote_port` on the SSH host.
+        Returns the local port. The forward lives as long as this connection."""
+        if self._conn is None or self._loop is None:
+            raise SshError(SshErrorKind.protocol, "Соединение закрыто")
+
+        async def go() -> int:
+            assert self._conn is not None
+            conn = self._conn
+
+            async def pipe(src, dst) -> None:
+                try:
+                    while True:
+                        chunk = await src.read(65536)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                        await dst.drain()
+                    try:
+                        dst.write_eof()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
+            async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                remote_reader = remote_writer = None
+                try:
+                    remote_reader, remote_writer = await conn.open_connection(remote_host, remote_port)
+                    await asyncio.gather(pipe(reader, remote_writer), pipe(remote_reader, writer))
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        if remote_writer is not None:
+                            remote_writer.close()
+                    except Exception:
+                        pass
+                    try:
+                        writer.close()
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
+
+            server = await asyncio.start_server(handle, "127.0.0.1", 0)
+            self._tunnel_server = server
+            assert server.sockets
+            return int(server.sockets[0].getsockname()[1])
+
+        return self._call(go(), 30)
 
     # -- files
     async def _sftp_client(self) -> asyncssh.SFTPClient:

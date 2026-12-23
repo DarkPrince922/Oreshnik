@@ -411,7 +411,9 @@ def spawn_env(turn: Turn, session: Session) -> dict[str, str]:
     # it is still set here too for the few code paths that are not a login shell.
     env["NPM_CONFIG_PREFIX"] = f"{home}/.npm-global"
     env["MAMBA_ROOT_PREFIX"] = f"{home}/.micromamba"
-    env["PATH"] = f"{home}/.local/bin:{home}/.npm-global/bin:{home}/.micromamba/envs/tools/bin:/opt/agent-tools/bin:" + env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    tool_path = os.environ.get("AGENT_TOOL_PATH", "")
+    prefix = f"{tool_path}:" if tool_path else ""
+    env["PATH"] = prefix + f"{home}/.local/bin:{home}/.npm-global/bin:{home}/.micromamba/envs/tools/bin:/opt/agent-tools/bin:" + env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
     env.update({
         "HOME": home, "CODEX_HOME": str(session.home / ".codex"), "TERM": "dumb", "NO_COLOR": "1", KEY_ENV: turn.api_key,
         "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "Oreshnik agent", "GIT_AUTHOR_EMAIL": "agent@oreshnik.local",

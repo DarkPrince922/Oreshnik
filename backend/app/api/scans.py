@@ -48,7 +48,7 @@ from app.services.scan_files import (
     tail_from,
 )
 from app.services.resume import ResumeError, check_resumable
-from app.services.scan_factory import ScanRequestError, check_runner_capacity, check_runner_usable, create_queued_scan
+from app.services.scan_factory import ScanRequestError, check_runner_capacity, check_runner_usable, create_queued_scan, default_runner_for
 from app.worker.tasks import scan_run
 
 log = logging.getLogger("oreshnik.scans")
@@ -238,6 +238,17 @@ def continue_scan(
     runner = scan.runner
     if runner is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Раннер этого скана удалён")
+    if runner.owner_id != user.id:
+        if in_place:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Раннер этого скана принадлежит другому пользователю — использовать его нельзя. Продолжите скан как новый на своём раннере.",
+            )
+        # A new scan on a copy of the run never uses somebody else's runner: it runs on the user's own.
+        try:
+            runner = default_runner_for(db, user)
+        except ScanRequestError as exc:
+            raise HTTPException(exc.status_code, exc.detail)
     try:
         check_runner_usable(runner)
     except ScanRequestError as exc:

@@ -38,6 +38,8 @@ class AgentSession(Base):
     # Names the session's working directory inside the agent container; unguessable, never shown as an id elsewhere.
     key: Mapped[str] = mapped_column(String(32), unique=True, default=_key)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # Pinned when the session is created; NULL = legacy local-container session.
+    runner_id: Mapped[int | None] = mapped_column(ForeignKey("runners.id", ondelete="SET NULL"), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(200))
     llm_profile_id: Mapped[int | None] = mapped_column(ForeignKey("llm_profiles.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[AgentSessionStatus] = mapped_column(

@@ -35,7 +35,7 @@ from app.services.runner_health import check_runner
 from app.services.ssh import SshError, SshTarget
 from app.services.ssh_runner import check_ssh_runner, is_provisioning, target_for
 from app.services import provision
-from app.core.crypto import decrypt
+from app.core.crypto import decrypt, encrypt
 from app.services.ssh import SshConnection, q
 from app.engine.ssh import cleanup_remote
 from app.services.scan_files import LogWriter, find_run_dir, scan_dir
@@ -71,6 +71,7 @@ def _check_and_store(db, runner: Runner) -> dict:
             runner.ssh_host_key_pending = None
         if result.state is not None:
             runner.enigma_installed = result.state.enigma
+            runner.agent_installed = result.state.agent_ready
     else:
         status, detail = check_runner(runner)
     runner.status = status
@@ -107,18 +108,23 @@ def runner_provision(runner_id: int) -> dict:
             return {"status": "error", "detail": "runner not found"}
         db.expunge(runner)  # do not hold a transaction open for the minutes the installation takes
     try:
-        outcome = provision.run_provision(runner, buffer, provision.default_commands())
+        outcome = provision.run_provision(runner, buffer)
         status, detail, enigma_installed = outcome.status, outcome.detail, outcome.enigma
+        agent_installed, agent_token = outcome.agent, outcome.agent_token
     except Exception:
         log.exception("provisioning of runner %s crashed", runner_id)
         buffer("✗ Внутренняя ошибка установки")
         status, detail, enigma_installed = RunnerStatus.error, "Установка прервана: внутренняя ошибка", False
+        agent_installed, agent_token = False, None
     buffer.flush()
     with SessionLocal() as db:
         row = db.get(Runner, runner_id)
         if row is not None:
             row.status, row.status_detail = status, detail
             row.enigma_installed = bool(enigma_installed)
+            row.agent_installed = bool(agent_installed)
+            if agent_token:
+                row.agent_token_enc = encrypt(agent_token)
             row.provision_started_at = None
             if status == RunnerStatus.online:
                 row.last_seen_at = _utcnow()
@@ -726,7 +732,7 @@ def reap_stale_agent_turns() -> int:
     from app.services import agent as agent_service
 
     cutoff = _utcnow() - timedelta(seconds=settings.agent_stale_seconds)
-    reaped: list[tuple[int, str]] = []
+    reaped: list[tuple[int, str, int | None]] = []
     with SessionLocal() as db:
         stale = db.scalars(
             select(AgentSession).where(
@@ -742,10 +748,10 @@ def reap_stale_agent_turns() -> int:
             session.last_error = message
             session.cancel_requested = False
             agent_service.live_delete(db, session.id)  # what it was in the middle of writing is not going to be finished
-            reaped.append((session.user_id, session.key))
+            reaped.append((session.user_id, session.key, session.runner_id))
         db.commit()
-    for user_id, key in reaped:
-        agent_service.stop_turn(user_id, key)
+    for user_id, key, runner_id in reaped:
+        agent_service.stop_turn(user_id, key, runner_id)
     return len(reaped)
 
 

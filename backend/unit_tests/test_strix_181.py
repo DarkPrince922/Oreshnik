@@ -220,7 +220,7 @@ def test_provision_upgrades_an_existing_older_strix(monkeypatch):
     from app.services.ssh_runner import RemoteState
     monkeypatch.setattr(settings, "strix_version", "1.8.1")
     state = RemoteState(docker_cli=True, docker_ok=True, strix_path="/venv/bin/strix",
-                        strix_version="Strix 1.7.0", python3=True, setsid=True, uv=True)
+                        strix_version="Strix 1.7.0", python3=True, setsid=True, uv=True, enigma=True)
     assert [step.key for step in plan(state, default_commands())] == ["strix", "image"]
     state.strix_version = "Strix 1.8.1"
     assert plan(state, default_commands()) == []

@@ -10,6 +10,7 @@ import { ArrowUpIcon, BranchIcon, CompressIcon, FolderIcon, PlusIcon, ReviewIcon
 import SessionList from "../components/agent/SessionList";
 import TaskPanel from "../components/agent/TaskPanel";
 import SettingsModal from "../components/agent/SettingsModal";
+import CodeOnboarding from "../components/runners/CodeOnboarding";
 import ModelSelect from "../components/ModelSelect";
 import { Badge, Button, EmptyState, ErrorNote, Field, Modal, Spinner } from "../components/ui";
 import { buildFeed, canSend, formatTokens, lastStepRunning, readComposer, turnFinished, usableProfiles, waitingForUser } from "../lib/agentModel";
@@ -26,6 +27,7 @@ import {
   getAgentHealth,
   listAgentSessions,
   listProfiles,
+  listRunners,
   runAgentAction,
   sendAgentMessage,
   steerAgentTurn,
@@ -38,6 +40,8 @@ import {
   type AgentSession,
   type LLMProfile,
   type Persona,
+  type Runner,
+  type AgentHealth,
 } from "../lib/api";
 import { defaultChoice, modelToSend, type Choice } from "../lib/modelChoice";
 import { useAgentStream } from "../lib/useAgentStream";
@@ -281,6 +285,11 @@ function Chat({
               <span className={chip}>подтверждения: {current.approval_mode === "ask" ? "спрашивает" : "без вопросов"}</span>
               <span className={chip}>веб-поиск: {WEB_SEARCH[current.web_search] ?? current.web_search}</span>
               {current.instructions && <span className={chip}>свои инструкции</span>}
+              {current.runner_name && (
+                <span className={chip} title="Раннер, на котором идёт эта сессия">
+                  раннер: {current.runner_name}{current.runner_kind === "ssh" ? " (SSH)" : ""}
+                </span>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -471,8 +480,9 @@ export default function Agent() {
   const location = useLocation();
   const [sessions, setSessions] = useState<AgentSession[] | null>(null);
   const [profiles, setProfiles] = useState<LLMProfile[]>([]);
+  const [runners, setRunners] = useState<Runner[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [health, setHealth] = useState<{ ok: boolean; detail: string } | null>(null);
+  const [health, setHealth] = useState<AgentHealth | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [choice, setChoice] = useState<Choice | null>(null);
@@ -493,12 +503,53 @@ export default function Agent() {
     }
   }, []);
 
+  const reloadRunners = useCallback(async () => {
+    try {
+      const list = await listRunners();
+      setRunners(list.filter((r) => r.is_own));
+      const h = await getAgentHealth();
+      setHealth(h);
+      if (h.ok) await refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [refresh]);
+
   useEffect(() => {
     void refresh();
     listProfiles().then(setProfiles).catch((e) => setError(errorMessage(e)));
     listPersonas().then(setPersonas).catch(() => setPersonas([]));
-    getAgentHealth().then(setHealth).catch(() => setHealth({ ok: false, detail: "Не удалось проверить «Код»" }));
+    getAgentHealth().then(setHealth).catch(() => setHealth({ ok: false, detail: "Не удалось проверить «Код»", state: "offline" }));
+    listRunners().then((list) => setRunners(list.filter((r) => r.is_own))).catch(() => setRunners([]));
   }, [refresh]);
+
+  // While «Код» is waiting for a runner, keep its state (and the installation progress) fresh.
+  const needsSetup = health !== null && !health.ok;
+  useEffect(() => {
+    if (!needsSetup) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const h = await getAgentHealth();
+        if (!alive) return;
+        setHealth(h);
+        if (h.ok) await refresh();
+      } catch {
+        /* keep the last state */
+      }
+      try {
+        const list = await listRunners();
+        if (alive) setRunners(list.filter((r) => r.is_own));
+      } catch {
+        /* keep the last list */
+      }
+    };
+    const id = setInterval(() => !document.hidden && void tick(), 3000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [needsSetup, refresh]);
 
   useEffect(() => {
     if (incoming?.sessionId && sessions?.some((s) => s.id === incoming.sessionId)) {
@@ -529,7 +580,7 @@ export default function Agent() {
   };
 
   const remove = async (s: AgentSession) => {
-    if (!await confirm(`Удалить сессию «${s.title}» вместе с её файлами в контейнере агента?`)) return;
+    if (!await confirm(`Удалить сессию «${s.title}» вместе с её файлами в рабочей папке агента?`)) return;
     try {
       await deleteAgentSession(s.id);
       await refresh();
@@ -550,13 +601,29 @@ export default function Agent() {
             {health && (
               <Badge tone={health.ok ? "ok" : "bad"}>
                 <span className={clsx("h-1.5 w-1.5 rounded-full", health.ok ? "bg-signal-ok" : "bg-signal-bad")} />
-                {health.ok ? "на связи" : health.detail}
+                {health.ok
+                  ? "на связи"
+                  : health.state === "needs_runner"
+                    ? "нужен раннер"
+                    : health.state === "needs_install"
+                      ? "установите раннер"
+                      : health.state === "offline"
+                        ? "раннер не в сети"
+                        : health.detail || "недоступен"}
               </Badge>
             )}
           </div>
           <p className="text-sm text-slate-400">
-            Codex в изолированном контейнере{summary ? ` · ${summary}` : ": задача словами, а команды, правки и ответ — по мере появления"}
+            {health?.runner_kind === "ssh" && health.runner_name
+              ? `Codex на вашем SSH-раннере «${health.runner_name}»`
+              : "Codex в изолированном контейнере"}
+            {summary ? ` · ${summary}` : ": задача словами, а команды, правки и ответ — по мере появления"}
           </p>
+          {health?.runner_kind === "ssh" && health.ok && (
+            <p className="max-w-2xl text-[11px] leading-relaxed text-signal-warn">
+              На вашем раннере Codex работает без контейнерной изоляции: ему доступны установленные на хосте утилиты и файлы пользователя.
+            </p>
+          )}
         </div>
         <Button
           variant="primary"
@@ -573,7 +640,11 @@ export default function Agent() {
       </div>
       <ErrorNote message={error} />
 
-      {sessions === null ? (
+      {health === null ? (
+        <Spinner />
+      ) : !health.ok ? (
+        runners === null ? <Spinner /> : <CodeOnboarding runners={runners} reload={reloadRunners} />
+      ) : sessions === null ? (
         <Spinner />
       ) : sessions.length === 0 ? (
         <EmptyState
@@ -615,14 +686,15 @@ export default function Agent() {
               Нужен профиль LLM с OpenAI, Grok или custom (OpenAI-совместимый endpoint с Responses API). Профили Claude агент не поддерживает — Codex говорит только на Responses API.
             </p>
           ) : (
-            <Field label="Модель" hint="Любая модель вашего профиля. Ключ из профиля уходит в контейнер агента вместе с каждым сообщением и нигде не сохраняется там.">
+            <Field label="Модель" hint="Любая модель вашего профиля. Ключ из профиля передаётся агенту вместе с каждым сообщением и нигде не сохраняется.">
               <ModelSelect profiles={usable} value={choice} onChange={setChoice} required label="Модель" />
             </Field>
           )}
           <PersonaField personas={personas} value={personaId} onChange={setPersonaId} />
           <p className="text-[11px] leading-relaxed text-slate-500">
-            По умолчанию агент выполняет команды без вопросов — внутри своего контейнера, без доступа к базе, Docker и секретам панели. Режим «спрашивать», свои инструкции и глубину
-            размышлений можно включить в настройках сессии.
+            {health?.runner_kind === "ssh"
+              ? `По умолчанию агент выполняет команды без вопросов на вашем SSH-раннере «${health.runner_name ?? ""}» — без контейнерной изоляции, ему доступны установленные на хосте утилиты и файлы пользователя. Режим «спрашивать», свои инструкции и глубину размышлений можно включить в настройках сессии.`
+              : "По умолчанию агент выполняет команды без вопросов — внутри своего контейнера, без доступа к базе, Docker и секретам панели. Режим «спрашивать», свои инструкции и глубину размышлений можно включить в настройках сессии."}
           </p>
           <div className="flex justify-end gap-2">
             <Button type="button" onClick={() => setCreating(false)}>

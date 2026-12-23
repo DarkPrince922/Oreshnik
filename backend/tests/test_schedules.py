@@ -20,8 +20,8 @@ from tests.conftest import (
 
 
 @pytest.fixture
-def mock_runner():
-    return make_runner()
+def mock_runner(client, operator):
+    return make_runner(owner_id=client.get("/api/auth/me", headers=operator).json()["id"])
 
 
 @pytest.fixture
@@ -114,11 +114,12 @@ def test_the_simulated_runner_can_run_every_minute_without_a_budget(client, oper
 def test_names_are_unique_per_owner_only(client, admin, operator, mock_runner):
     assert create(client, operator).status_code == 201
     assert create(client, operator).status_code == 409
+    make_runner(owner_id=me(client, admin), name="admin-mock")
     assert create(client, admin).status_code == 201
 
 
 def test_other_users_profile_cannot_be_used(client, admin, operator):
-    local = make_runner(RunnerKind.local, "local")
+    local = make_runner(RunnerKind.local, "local", owner_id=me(client, operator))
     foreign = make_profile(me(client, admin), name="admins")
     r = create(client, operator, runner_id=local.id, llm_profile_id=foreign.id, max_budget=3)
     assert r.status_code == 404
@@ -126,6 +127,7 @@ def test_other_users_profile_cannot_be_used(client, admin, operator):
 
 def test_paths_are_admin_only_like_for_scans(client, admin, operator, mock_runner):
     assert create(client, operator, targets=["/etc"]).status_code == 403
+    make_runner(owner_id=me(client, admin), name="admin-mock")
     assert create(client, admin, targets=["./project"]).status_code == 201
 
 
@@ -140,6 +142,7 @@ def test_per_user_limit(client, operator, mock_runner, monkeypatch):
 
 def test_permissions_and_visibility(client, admin, operator, viewer, mock_runner):
     mine = create(client, operator).json()["id"]
+    make_runner(owner_id=me(client, admin), name="admin-mock")
     theirs = create(client, admin, name="admins").json()["id"]
     for method, path in (("get", "/api/schedules"), ("post", "/api/schedules"), ("get", f"/api/schedules/{mine}"),
                          ("delete", f"/api/schedules/{mine}"), ("post", f"/api/schedules/{mine}/run")):
@@ -205,7 +208,7 @@ def test_a_budget_cannot_be_removed_from_a_real_schedule(client, operator):
 
 
 def test_an_admin_cannot_attach_their_own_profile_to_someone_elses_schedule(client, admin, operator):
-    local = make_runner(RunnerKind.local, "local")
+    local = make_runner(RunnerKind.local, "local", owner_id=me(client, operator))
     mine = make_profile(me(client, operator), name="mine")
     sid = create(client, operator, runner_id=local.id, llm_profile_id=mine.id, max_budget=3).json()["id"]
     admins = make_profile(me(client, admin), name="admins")
@@ -215,11 +218,11 @@ def test_an_admin_cannot_attach_their_own_profile_to_someone_elses_schedule(clie
 
 def test_a_schedule_whose_runner_was_deleted_must_be_given_a_new_one(client, admin, operator, mock_runner):
     sid = create(client, operator).json()["id"]
-    client.delete(f"/api/runners/{mock_runner.id}", headers=admin)
+    client.delete(f"/api/runners/{mock_runner.id}", headers=operator)
     assert client.get(f"/api/schedules/{sid}", headers=operator).json()["runner_id"] is None
     r = client.patch(f"/api/schedules/{sid}", headers=operator, json={"name": "x"})
     assert r.status_code == 422 and "Раннер расписания удалён" in r.json()["detail"]  # never silently falls back to the default
-    fresh = make_runner(name="fresh")
+    fresh = make_runner(name="fresh", owner_id=me(client, operator))
     assert client.patch(f"/api/schedules/{sid}", headers=operator, json={"runner_id": fresh.id}).json()["runner_id"] == fresh.id
 
 

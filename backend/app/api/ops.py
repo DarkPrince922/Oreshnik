@@ -64,10 +64,10 @@ def _get_or_404(db: Session, run_id: int) -> OpsRun:
 
 
 @router.get("/runners", response_model=list[dict])
-def targetable_runners(_: User = Depends(require_admin), db: Session = Depends(get_db)) -> list[dict]:
+def targetable_runners(admin: User = Depends(require_admin), db: Session = Depends(get_db)) -> list[dict]:
     """SSH runners usable as an operations target — the same pool scans already use (by design: see the
     architecture notes), filtered to what `check_runner_usable` would not immediately refuse."""
-    rows = db.scalars(select(Runner).where(Runner.kind == RunnerKind.ssh).order_by(Runner.name))
+    rows = db.scalars(select(Runner).where(Runner.kind == RunnerKind.ssh, Runner.owner_id == admin.id).order_by(Runner.name))
     out = []
     for r in rows:
         try:
@@ -88,7 +88,7 @@ def create_run(body: OpsRunCreate, admin: User = Depends(require_admin), db: Ses
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
-    runners = list(db.scalars(select(Runner).where(Runner.id.in_(body.runner_ids))))
+    runners = list(db.scalars(select(Runner).where(Runner.id.in_(body.runner_ids), Runner.owner_id == admin.id)))
     found = {r.id for r in runners}
     missing = [i for i in body.runner_ids if i not in found]
     if missing:

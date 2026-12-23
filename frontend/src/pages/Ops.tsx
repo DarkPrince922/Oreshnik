@@ -1,5 +1,6 @@
 import { motion } from "framer-motion";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 
 import ModelSelect from "../components/ModelSelect";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Modal, PageHeader, Spinner, rise, stagger } from "../components/ui";
@@ -227,7 +228,9 @@ export default function Ops() {
           <div>
             <span className="mb-1.5 block text-xs font-medium text-slate-400">Раннеры (SSH)</span>
             {runners.length === 0 ? (
-              <p className="text-[11px] text-signal-warn">Нет готовых SSH-раннеров — подтвердите ключ хоста на странице «Раннеры».</p>
+              <p className="text-[11px] text-signal-warn">
+                Нет готовых SSH-раннеров — <Link to="/runners" className="underline">добавьте и установите раннер</Link> на странице «Раннеры».
+              </p>
             ) : (
               <div className="max-h-40 space-y-1 overflow-auto rounded-xl bg-ink-800/80 p-2">
                 {runners.map((r) => (

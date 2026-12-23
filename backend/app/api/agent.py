@@ -32,7 +32,7 @@ from app.schemas.agent import (
 )
 from app.api.personas import pick_for_session
 from app.services import agent as agent_service
-from app.services import agent_listener, vast
+from app.services import agent_listener, agent_runner, vast
 from app.services.agent import AgentError
 from app.services.llm import validate_model
 from app.services.scan_files import find_run_dir, scan_dir
@@ -48,6 +48,9 @@ PROXIED_STATUSES = {400, 403, 404, 409, 413, 422, 502, 503, 504}
 
 def _out(db: Session, session: AgentSession) -> AgentSessionOut:
     profile = db.get(LLMProfile, session.llm_profile_id) if session.llm_profile_id else None
+    from app.models.runner import Runner
+
+    runner = db.get(Runner, session.runner_id) if session.runner_id else None
     listener = agent_listener.status_for(session.user_id, session.id, session.key)
     persona = db.get(Persona, session.persona_id) if session.persona_id else None
     return AgentSessionOut(
@@ -61,6 +64,8 @@ def _out(db: Session, session: AgentSession) -> AgentSessionOut:
         status=session.status, turn_count=session.turn_count,
         last_error=session.last_error, cancel_requested=session.cancel_requested, event_count=session.next_seq,
         listener_port=listener.port if listener else None,
+        runner_id=session.runner_id, runner_name=runner.name if runner else None,
+        runner_kind=runner.kind.value if runner else None,
         created_at=session.created_at, updated_at=session.updated_at,
     )
 
@@ -152,9 +157,28 @@ def _submit_turn(
     return _out(db, session)
 
 
+def _legacy_dev() -> bool:
+    """Standalone dev agentd has no per-user runners; production always requires the user's own runner."""
+    return not settings.agent_manager_socket and settings.is_dev
+
+
 @router.get("/health")
-def health(user: User = Depends(require_operator)) -> dict:
-    return agent_service.agent_health(user.id)
+def health(user: User = Depends(require_operator), db: Session = Depends(get_db)) -> dict:
+    sel = agent_runner.select_runner(db, user)
+    if sel.status == "ready" and sel.runner is not None:
+        result = agent_service.agent_health(user.id, sel.runner.id)
+        result.update(state="ready", runner_id=sel.runner.id, runner_name=sel.runner.name, runner_kind=sel.runner.kind.value)
+        return result
+    if _legacy_dev():
+        result = agent_service.agent_health(user.id)
+        result.update(state="ready" if result.get("ok") else sel.status, runner_id=None, runner_name=None, runner_kind=None)
+        return result
+    return {
+        "ok": False, "state": sel.status, "detail": sel.detail,
+        "runner_id": sel.runner.id if sel.runner else None,
+        "runner_name": sel.runner.name if sel.runner else None,
+        "runner_kind": sel.runner.kind.value if sel.runner else None,
+    }
 
 
 @router.get("/sessions", response_model=list[AgentSessionOut])
@@ -163,12 +187,21 @@ def list_sessions(user: User = Depends(require_operator), db: Session = Depends(
     return [_out(db, s) for s in rows]
 
 
+def _session_runner(db: Session, user: User) -> int | None:
+    sel = agent_runner.select_runner(db, user)
+    if sel.status == "ready" and sel.runner is not None:
+        return sel.runner.id
+    if _legacy_dev():
+        return None
+    raise HTTPException(status.HTTP_409_CONFLICT, sel.detail)
+
+
 def _new_session(db: Session, user: User, profile: LLMProfile, body: AgentSessionCreate, title: str | None = None) -> AgentSession:
     count = db.scalar(select(func.count()).select_from(AgentSession).where(AgentSession.user_id == user.id))
     if count >= settings.max_agent_sessions_per_user:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Не больше {settings.max_agent_sessions_per_user} сессий: удалите ненужные")
     session = AgentSession(
-        user_id=user.id, title=title or body.title.strip() or NEW_TITLE, llm_profile_id=profile.id, llm_model=validate_model(profile, body.llm_model),
+        user_id=user.id, runner_id=_session_runner(db, user), title=title or body.title.strip() or NEW_TITLE, llm_profile_id=profile.id, llm_model=validate_model(profile, body.llm_model),
         instructions=(body.instructions or "").strip() or None, approval_mode=body.approval_mode,
         reasoning_effort=body.reasoning_effort or (vast.REASONING_EFFORT if profile.codex_only else None),
         context_window=vast.CONTEXT_TOKENS if profile.codex_only else None,
@@ -258,9 +291,10 @@ async def delete_session(session_id: int, user: User = Depends(require_operator)
     if session.status == AgentSessionStatus.running:
         raise HTTPException(status.HTTP_409_CONFLICT, "Сначала остановите ход")
     key = session.key
+    runner_id = session.runner_id
     db.delete(session)
     db.commit()
-    await run_in_threadpool(agent_service.forget_session, user.id, key)  # best effort: its working directory in the agent container
+    await run_in_threadpool(agent_service.forget_session, user.id, key, runner_id)  # best effort: its working directory in the agent container
     await agent_listener.close_for_session(user.id, session_id, key)
 
 
@@ -292,7 +326,7 @@ def steer(session_id: int, body: AgentMessage, user: User = Depends(require_oper
     if session.status != AgentSessionStatus.running:
         raise HTTPException(status.HTTP_409_CONFLICT, "Сейчас нет хода, который можно дополнить: отправьте обычное сообщение")
     try:
-        agent_service.steer_turn(user.id, session.key, body.text)
+        agent_service.steer_turn(user.id, session.key, body.text, session.runner_id)
     except AgentError as exc:
         raise _agent_http_error(exc)
     agent_service.append_event(db, session.id, "user", {"text": body.text, "steer": True})
@@ -306,7 +340,7 @@ def answer_approval(session_id: int, request_id: str, body: AgentApproval, user:
     """The user's answer to something the agent asked: approve a command or a file change, decline it, or answer its question."""
     session = _own_or_404(db, user, session_id)
     try:
-        agent_service.answer_approval(user.id, session.key, request_id[:64], body.decision, body.answers)
+        agent_service.answer_approval(user.id, session.key, request_id[:64], body.decision, body.answers, session.runner_id)
     except AgentError as exc:
         raise _agent_http_error(exc)
 
@@ -385,13 +419,13 @@ def fork_session(session_id: int, user: User = Depends(require_operator), db: Se
     if count >= settings.max_agent_sessions_per_user:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Не больше {settings.max_agent_sessions_per_user} сессий: удалите ненужные")
     copy = AgentSession(
-        key=new_session_key(), user_id=user.id, title=f"{source.title} (копия)"[:200], llm_profile_id=source.llm_profile_id, llm_model=source.llm_model,
+        key=new_session_key(), user_id=user.id, runner_id=source.runner_id, title=f"{source.title} (копия)"[:200], llm_profile_id=source.llm_profile_id, llm_model=source.llm_model,
         thread_id=source.thread_id, instructions=source.instructions, persona_id=source.persona_id, thread_instructions=source.thread_instructions, reasoning_effort=source.reasoning_effort, approval_mode=source.approval_mode,
         turn_count=source.turn_count, next_seq=source.next_seq, web_search=source.web_search, goal=source.goal,
         context_used=source.context_used, context_window=source.context_window, context_window_known=source.context_window_known,
     )
     try:
-        agent_service.fork_files(user.id, source.key, copy.key)
+        agent_service.fork_files(user.id, source.key, copy.key, source.runner_id)
     except AgentError as exc:
         raise _agent_http_error(exc)
     db.add(copy)
@@ -409,7 +443,7 @@ def stop(session_id: int, user: User = Depends(require_operator), db: Session = 
     if session.status == AgentSessionStatus.running:
         session.cancel_requested = True
         db.commit()
-        agent_service.stop_turn(user.id, session.key)
+        agent_service.stop_turn(user.id, session.key, session.runner_id)
         db.refresh(session)
     return _out(db, session)
 
@@ -431,9 +465,20 @@ def _listener_out(listener: agent_listener.Listener | None) -> AgentListenerOut:
     return AgentListenerOut(port=listener.port, opened_at=listener.opened_at, last_active=listener.last_active)
 
 
+def _is_remote_session(db: Session, session: AgentSession) -> bool:
+    from app.models.runner import Runner, RunnerKind
+
+    if session.runner_id is None:
+        return False
+    runner = db.get(Runner, session.runner_id)
+    return runner is not None and runner.kind == RunnerKind.ssh
+
+
 @router.get("/sessions/{session_id}/listener", response_model=AgentListenerOut)
 def get_listener(session_id: int, user: User = Depends(require_operator), db: Session = Depends(get_db)) -> AgentListenerOut:
     session = _own_or_404(db, user, session_id)
+    if _is_remote_session(db, session):
+        return _listener_out(None)
     return _listener_out(agent_listener.status_for(session.user_id, session.id, session.key))
 
 
@@ -442,6 +487,8 @@ async def open_listener(session_id: int, body: AgentListenerOpen, user: User = D
     """Allow only the authenticated session to manage its local port."""
     session = _own_or_404(db, user, session_id)
     _require_enabled()
+    if _is_remote_session(db, session):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Проброс входящих портов недоступен для «Кода» на удалённом раннере")
     try:
         listener = await agent_listener.open_listener(port=body.port, session_key=session.key, session_id=session.id, user_id=user.id)
     except AgentError as exc:
@@ -511,18 +558,23 @@ async def close_listener_self(body: AgentListenerOpen, claims: dict = Depends(_l
 # The files live in the agent container; the panel only checks the session is the caller's and passes the request on.
 
 def _session_key(user_id: int, session_id: int) -> str:
+    return _session_target(user_id, session_id)[0]
+
+
+def _session_target(user_id: int, session_id: int) -> tuple[str, int | None]:
     with SessionLocal() as db:
-        key = db.scalar(select(AgentSession.key).where(AgentSession.id == session_id, AgentSession.user_id == user_id))
-    if key is None:
+        row = db.execute(select(AgentSession.key, AgentSession.runner_id).where(
+            AgentSession.id == session_id, AgentSession.user_id == user_id)).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Сессия не найдена")
-    return key
+    return row[0], row[1]
 
 
 async def _files_json(user: User, session_id: int, method: str, suffix: str, **kwargs) -> Response:
     _require_enabled()
-    key = await run_in_threadpool(_session_key, user.id, session_id)
+    key, runner_id = await run_in_threadpool(_session_target, user.id, session_id)
     try:
-        async with await agent_service.agent_async_client(user.id, 60.0) as client:
+        async with await agent_service.agent_async_client(user.id, 60.0, runner_id) as client:
             reply = await client.request(method, f"/sessions/{key}/{suffix}", **kwargs)
     except httpx.HTTPError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Нет связи с контейнером агента ({exc.__class__.__name__})")
@@ -555,9 +607,9 @@ async def files_clone(session_id: int, body: AgentClone, user: User = Depends(re
 async def files_upload(session_id: int, path: str, request: Request, user: User = Depends(require_operator)) -> Response:
     """Upload a file (the request body is the file) to `path` in the session's folder."""
     _require_enabled()
-    key = await run_in_threadpool(_session_key, user.id, session_id)
+    key, runner_id = await run_in_threadpool(_session_target, user.id, session_id)
     try:
-        async with await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=300.0, write=300.0)) as client:
+        async with await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=300.0, write=300.0), runner_id) as client:
             reply = await client.put(f"/sessions/{key}/file", params={"path": path}, content=request.stream())
     except httpx.HTTPError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Нет связи с контейнером агента ({exc.__class__.__name__})")
@@ -572,9 +624,9 @@ async def files_upload(session_id: int, path: str, request: Request, user: User 
 
 async def _download(user: User, session_id: int, suffix: str, params: dict) -> StreamingResponse:
     _require_enabled()
-    key = await run_in_threadpool(_session_key, user.id, session_id)
+    key, runner_id = await run_in_threadpool(_session_target, user.id, session_id)
     try:
-        client = await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=600.0))
+        client = await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=600.0), runner_id)
     except httpx.HTTPError as exc:
         raise HTTPException(502, "Контейнер пользователя недоступен") from exc
     try:
@@ -667,7 +719,7 @@ async def from_scan(scan_id: int, body: AgentFromScan, user: User = Depends(requ
     """A new session with the scan's findings and report already in its folder, and a proposed first message."""
     _require_enabled()
 
-    def create() -> tuple[AgentSessionOut, str, list[tuple[str, bytes]], str]:
+    def create() -> tuple[AgentSessionOut, str, int | None, list[tuple[str, bytes]], str]:
         with SessionLocal() as db:
             scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == user.id if user.role == Role.operator else true()))
             if scan is None:
@@ -679,11 +731,11 @@ async def from_scan(scan_id: int, body: AgentFromScan, user: User = Depends(requ
             session = _new_session(
                 db, user, profile, AgentSessionCreate(llm_profile_id=profile.id, llm_model=body.llm_model, title=f"Скан #{scan.id}: {target}"[:200]),
             )
-            return _out(db, session), session.key, files, _scan_draft(scan, count)
+            return _out(db, session), session.key, session.runner_id, files, _scan_draft(scan, count)
 
-    out, key, files, draft = await run_in_threadpool(create)
+    out, key, runner_id, files, draft = await run_in_threadpool(create)
     try:
-        async with await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=120.0, write=120.0)) as client:
+        async with await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=120.0, write=120.0), runner_id) as client:
             for relative, data in files:
                 reply = await client.put(f"/sessions/{key}/file", params={"path": relative}, content=data)
                 if reply.status_code >= 400:

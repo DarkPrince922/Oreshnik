@@ -131,7 +131,7 @@ def fake_host(fake_host, monkeypatch):
     return fake_host
 
 
-def harmless_commands() -> InstallCommands:
+def harmless_commands(*_args, **_kwargs) -> InstallCommands:
     """Install into the fake host's home instead of the real machine."""
     strix_b64 = base64.b64encode(FAKE_STRIX.read_bytes()).decode()
     docker_b64 = base64.b64encode(DOCKER_STUB.encode()).decode()
@@ -199,7 +199,7 @@ def test_a_host_that_is_ready_needs_nothing(client, admin, fake_host, monkeypatc
 
 def test_a_failing_step_stops_the_installation_and_says_which(client, admin, bare_host, monkeypatch):
     broken = harmless_commands().__class__(**{**harmless_commands().__dict__, "strix": "echo 'installing strix'\necho 'no matching distribution' >&2\nexit 3\n"})
-    monkeypatch.setattr(provision, "default_commands", lambda: broken)
+    monkeypatch.setattr(provision, "default_commands", lambda *_a, **_k: broken)
     runner = make_ssh_runner(bare_host, trusted=True)
     out = api_provision(client, admin, runner.id).json()
     assert out["status"] == "offline" and "Установка Strix" in out["status_detail"] and "журнале" in out["status_detail"]
@@ -235,7 +235,7 @@ def test_missing_privileges_are_explained_before_anything_runs(client, admin, ba
 
 def test_the_log_grows_while_the_installation_runs(client, admin, bare_host, monkeypatch):
     slow = harmless_commands().__class__(**{**harmless_commands().__dict__, "docker": "echo 'docker step started'\nsleep 3\necho 'docker step done'\n" + harmless_commands().docker})
-    monkeypatch.setattr(provision, "default_commands", lambda: slow)
+    monkeypatch.setattr(provision, "default_commands", lambda *_a, **_k: slow)
     monkeypatch.setattr(provision.LogBuffer.__init__, "__defaults__", (0.0,), raising=False)
     runner = make_ssh_runner(bare_host, trusted=True)
     with SessionLocal() as db:  # what the endpoint does before handing over to the worker
@@ -261,7 +261,7 @@ def test_output_is_cleaned_and_capped(client, admin, bare_host, monkeypatch):
     base = harmless_commands()
     noisy = base.__class__(**{**base.__dict__,
         "uv": base.uv + "printf '\\033[31mred\\033[0m text\\n'\nhead -c 300000 /dev/zero | tr '\\0' 'x' | fold -w 100\n"})
-    monkeypatch.setattr(provision, "default_commands", lambda: noisy)
+    monkeypatch.setattr(provision, "default_commands", lambda *_a, **_k: noisy)
     runner = make_ssh_runner(bare_host, trusted=True)
     api_provision(client, admin, runner.id)
     full = load_runner(runner.id).provision_log
@@ -291,9 +291,13 @@ def test_only_a_confirmed_host_is_provisioned(client, admin, bare_host):
 def test_roles_and_kinds(client, admin, operator, viewer, bare_host):
     from tests.conftest import make_runner
     runner = make_ssh_runner(bare_host, trusted=True)
+    # Foreign operator cannot see/touch the runner; viewer is refused by role.
+    assert client.post(f"/api/runners/{runner.id}/provision", headers=operator).status_code == 404
+    assert client.get(f"/api/runners/{runner.id}/provision-log", headers=operator).status_code == 404
     for headers in (operator, viewer):
-        assert client.post(f"/api/runners/{runner.id}/provision", headers=headers).status_code == 403
-        assert client.get(f"/api/runners/{runner.id}/provision-log", headers=headers).status_code == 403
+        assert client.post(f"/api/runners/{runner.id}/provision", headers=headers).status_code in (403, 404)
+        assert client.get(f"/api/runners/{runner.id}/provision-log", headers=headers).status_code in (403, 404)
+    assert client.post(f"/api/runners/{runner.id}/provision", headers=viewer).status_code == 403
     mock = make_runner()
     assert client.post(f"/api/runners/{mock.id}/provision", headers=admin).status_code == 422
     assert client.post("/api/runners/9999/provision", headers=admin).status_code == 404
@@ -307,9 +311,12 @@ def test_one_installation_at_a_time_and_nothing_else_changes_meanwhile(client, a
     assert api_provision(client, admin, runner.id).status_code == 409
     assert client.patch(f"/api/runners/{runner.id}", headers=admin, json={"ssh_host": "10.0.0.9"}).status_code == 409
     assert client.post(f"/api/runners/{runner.id}/forget-host-key", headers=admin).status_code == 409
-    profile = make_profile(client.get("/api/auth/me", headers=operator).json()["id"])
-    r = client.post("/api/scans", headers=operator, json={"targets": ["https://example.com"], "runner_id": runner.id, "llm_profile_id": profile.id})
+    profile = make_profile(client.get("/api/auth/me", headers=admin).json()["id"])
+    r = client.post("/api/scans", headers=admin, json={"targets": ["https://example.com"], "runner_id": runner.id, "llm_profile_id": profile.id})
     assert r.status_code == 409 and "идёт установка" in r.json()["detail"]
+    # ...and somebody else's runner is not selectable at all
+    other = client.post("/api/scans", headers=operator, json={"targets": ["https://example.com"], "runner_id": runner.id})
+    assert other.status_code == 404
     assert bare_host.connections == []  # and the periodic check does not poke at it either
 
 
@@ -334,3 +341,136 @@ def test_the_hint_says_what_can_be_done_with_the_rights_the_user_has():
     assert "группу docker" in no_access[1]
     assert "«Установить»" in describe_state(state(can_root=True, **{**ready, "docker_cli": False, "docker_ok": False}))[1]
     assert describe_state(state(**ready))[0] == RunnerStatus.online and describe_state(state(strix_version="strix 1.7.0", **ready))[1].startswith("Strix 1.7.0 + Docker")
+
+
+# ── «Код» on the runner: Node + Codex CLI + agentd ─────────────────────────
+
+CODE_READY = {**READY, "node_path": "/h/.local/oreshnik-node/bin/node", "node_version": "v22.11.0",
+              "codex_path": "/h/.local/oreshnik-node/bin/codex", "codex_version": "codex-cli 0.169.0", "agentd": True}
+
+
+def test_code_steps_are_planned_after_scans_and_only_what_is_missing():
+    c = default_commands(agent_token="tok")
+    assert keys(plan(state(**READY), c)) == ["node", "codex", "agentd"]
+    assert keys(plan(state(**{**READY, "uv": False}), c)) == ["uv", "node", "codex", "agentd"]
+    assert keys(plan(state(**{**CODE_READY, "codex_path": "", "agentd": False}), c)) == ["codex", "agentd"]
+    assert keys(plan(state(**CODE_READY), c)) == []
+    # Without Code commands (e.g. old callers/tests) the Code steps are skipped entirely.
+    assert keys(plan(state(**READY), default_commands())) == []
+
+
+def test_default_code_installers_are_valid_and_never_put_the_token_in_the_command_line():
+    c = default_commands(agent_token="super-secret-token")
+    assert "https://nodejs.org/dist/latest-v22.x/" in c.node and "linux-$a" in c.node
+    assert "@openai/codex@0.169.0" in c.codex and "--prefix" in c.codex
+    assert "AGENT_TOKEN=super-secret-token" in c.agentd
+    for name in ("node", "codex", "agentd"):
+        checked = subprocess.run(["sh", "-n"], input=PRELUDE + getattr(c, name), capture_output=True, text=True)
+        assert checked.returncode == 0, f"{name}: {checked.stderr}"
+
+
+def fake_code_scripts(token: str, fail: dict | None = None) -> tuple[str, str, str]:
+    fail = fail or {}
+    node = (
+        'echo "installing node"\n'
+        'mkdir -p "$HOME/.local/oreshnik-node/bin"\n'
+        'if [ -f "$HOME/node-fail" ]; then echo "node failed" >&2; exit 2; fi\n'
+        'printf \'#!/bin/sh\\necho v22.11.0\\n\' > "$HOME/.local/oreshnik-node/bin/node"\n'
+        'chmod +x "$HOME/.local/oreshnik-node/bin/node"\n'
+    )
+    codex = (
+        'echo "installing codex"\n'
+        'mkdir -p "$HOME/.local/oreshnik-node/bin"\n'
+        'if [ -f "$HOME/codex-fail" ]; then echo "npm ERR 404" >&2; exit 3; fi\n'
+        'printf \'#!/bin/sh\\necho codex-cli 0.169.0\\n\' > "$HOME/.local/oreshnik-node/bin/codex"\n'
+        'chmod +x "$HOME/.local/oreshnik-node/bin/codex"\n'
+    )
+    agentd = (
+        'echo "installing agentd"\n'
+        'if [ -f "$HOME/agentd-fail" ]; then echo "agentd failed" >&2; exit 4; fi\n'
+        'mkdir -p "$HOME/oreshnik/agent/app" "$HOME/oreshnik/agent/venv/bin" "$HOME/oreshnik/agent/data"\n'
+        'printf \'#!/bin/sh\\n\' > "$HOME/oreshnik/agent/venv/bin/uvicorn"\n'
+        'chmod +x "$HOME/oreshnik/agent/venv/bin/uvicorn"\n'
+        'printf "app = None\\n" > "$HOME/oreshnik/agent/app/main.py"\n'
+        'umask 077\n'
+        'cat > "$HOME/oreshnik/agent/env" <<EOF\n'
+        f'AGENT_TOKEN={token}\n'
+        'AGENT_DATA_DIR=$HOME/oreshnik/agent/data\n'
+        'AGENT_PORT=8100\n'
+        'EOF\n'
+        'chmod 600 "$HOME/oreshnik/agent/env"\n'
+    )
+    return node, codex, agentd
+
+
+def code_commands_for(token_holder: list[str], fail: dict | None = None):
+    base = harmless_commands()
+
+    def make(*_args, agent_token: str = "", **_kwargs):
+        token_holder.append(agent_token)
+        node, codex, agentd = fake_code_scripts(agent_token, fail)
+        return InstallCommands(**{**base.__dict__, "node": node, "codex": codex, "agentd": agentd})
+
+    return make
+
+
+def test_code_steps_install_and_the_agent_token_is_stored_encrypted(client, admin, bare_host, monkeypatch):
+    from app.core.crypto import decrypt
+
+    tokens: list[str] = []
+    monkeypatch.setattr(provision, "default_commands", code_commands_for(tokens))
+    runner = make_ssh_runner(bare_host, trusted=True)
+    out = api_provision(client, admin, runner.id)
+    assert out.status_code == 200, out.text
+    body = out.json()
+    assert body["status"] == "online" and "Код" in body["status_detail"]
+    assert tokens and len(tokens[0]) >= 32
+    token = tokens[0]
+    log = client.get(f"/api/runners/{runner.id}/provision-log", headers=admin).json()["log"]
+    order = [log.index(m) for m in ("installing strix", "installing enigma", "pulling the image", "installing node", "installing codex", "installing agentd")]
+    assert order == sorted(order)
+    assert token not in log
+    # The token travels over stdin, never as a command line argument visible to host users.
+    assert all(token not in c for c in bare_host.commands)
+    assert any(token in i for i in bare_host.inputs)
+    env = bare_host.home / "oreshnik" / "agent" / "env"
+    assert f"AGENT_TOKEN={token}" in env.read_text() and oct(env.stat().st_mode & 0o777) == "0o600"
+    row = load_runner(runner.id)
+    assert row.agent_installed is True and decrypt(row.agent_token_enc) == token
+    listed = next(r for r in client.get("/api/runners", headers=admin).json() if r["id"] == runner.id)
+    assert listed["agent_installed"] is True
+
+
+def test_code_failure_leaves_the_runner_online_for_scans_and_retry_finishes(client, admin, bare_host, monkeypatch):
+    tokens: list[str] = []
+    monkeypatch.setattr(provision, "default_commands", code_commands_for(tokens))
+    runner = make_ssh_runner(bare_host, trusted=True)
+    (bare_host.home / "codex-fail").write_text("1")
+    out = api_provision(client, admin, runner.id).json()
+    assert out["status"] == "online" and "Код не установлен" in out["status_detail"]
+    log = client.get(f"/api/runners/{runner.id}/provision-log", headers=admin).json()["log"]
+    assert "npm ERR 404" in log and "installing agentd" not in log
+    assert load_runner(runner.id).agent_installed is False
+    assert not (bare_host.home / "oreshnik" / "agent" / "env").exists()
+    assert tokens[0] and load_runner(runner.id).agent_token_enc  # token kept for the retry
+
+    (bare_host.home / "codex-fail").unlink()
+    out = api_provision(client, admin, runner.id).json()
+    assert out["status"] == "online" and "Код" in out["status_detail"] and "не установлен" not in out["status_detail"]
+    log = client.get(f"/api/runners/{runner.id}/provision-log", headers=admin).json()["log"]
+    assert "installing node" not in log and "installing codex" in log and "installing agentd" in log
+    assert tokens[-1] == tokens[0]  # same token reused on retry
+    assert load_runner(runner.id).agent_installed is True
+
+
+def test_check_reports_agent_ready_and_forget_clears_code_state(client, admin, bare_host, monkeypatch):
+    tokens: list[str] = []
+    monkeypatch.setattr(provision, "default_commands", code_commands_for(tokens))
+    runner = make_ssh_runner(bare_host, trusted=True)
+    api_provision(client, admin, runner.id)
+    checked = client.post(f"/api/runners/{runner.id}/check", headers=admin).json()
+    assert checked["status"] == "online" and "Код" in checked["status_detail"] and checked["agent_installed"] is True
+    forgotten = client.post(f"/api/runners/{runner.id}/forget-host-key", headers=admin)
+    assert forgotten.status_code == 200
+    row = load_runner(runner.id)
+    assert row.agent_installed is False and row.agent_token_enc is None and row.ssh_host_key is None

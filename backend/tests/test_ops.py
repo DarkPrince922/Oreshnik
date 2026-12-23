@@ -134,6 +134,7 @@ def test_an_unreachable_host_does_not_stop_the_others(client, admin, fake_host, 
     good = make_ssh_runner(fake_host, trusted=True, name="good")
     with SessionLocal() as db:
         bad = Runner(
+            owner_id=me(client, admin),
             name="bad", kind=RunnerKind.ssh, ssh_host="127.0.0.1", ssh_port=1, ssh_user=fake_host.user,
             ssh_key_enc=encrypt(fake_host.client_key_pem), ssh_host_key=fake_host.host_key_line,
         )

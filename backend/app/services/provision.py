@@ -17,14 +17,18 @@ panel does not install system packages: it says what is missing and leaves it to
 """
 
 import base64
+import io
 import logging
+import os
 import re
+import tarfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.config import settings
+from app.core.crypto import decrypt
 from app.models.runner import Runner, RunnerStatus
 from app.services.scan_files import clean_line
 from app.services.ssh import SshConnection, SshError, SshTarget, q
@@ -54,7 +58,56 @@ fi
 
 
 ENIGMA_AGENT = Path(__file__).resolve().parent.parent / "enigma" / "agent.py"
+AGENTD_FILES = ("main.py", "fsops.py", "normalize.py", "rpc.py", "toolfold.py", "requirements.txt", "oreshnik-listen")
+CODEX_VERSION_DEFAULT = "0.169.0"
 
+
+def _agentd_dir() -> Path:
+    for candidate in (
+        os.environ.get("AGENTD_SRC_DIR", ""),
+        "/opt/oreshnik-agentd",
+        str(Path(__file__).resolve().parents[3] / "agentd"),
+        str(Path(__file__).resolve().parents[2] / "agentd"),
+    ):
+        if candidate and (Path(candidate) / "main.py").is_file():
+            return Path(candidate)
+    raise FileNotFoundError("agentd sources not found")
+
+
+def agentd_archive_b64() -> str:
+    """The agentd sources as a base64 tar.gz, unpacked over SSH into ~/oreshnik/agent/app."""
+    src = _agentd_dir()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in AGENTD_FILES:
+            path = src / name
+            if path.is_file():
+                tar.add(path, arcname=name)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def agentd_install_script(token: str) -> str:
+    payload = agentd_archive_b64()
+    lines = [
+        'mkdir -p "$HOME/oreshnik/agent/app" "$HOME/oreshnik/agent/data"',
+        f"printf '%s' {q(payload)} | base64 -d | tar -xzf - -C \"$HOME/oreshnik/agent/app\"",
+        'export PATH="$HOME/.local/bin:$HOME/.local/oreshnik-node/bin:$PATH"',
+        'if ! command -v uv >/dev/null 2>&1 && [ -x "$HOME/.local/bin/uv" ]; then export PATH="$HOME/.local/bin:$PATH"; fi',
+        'uv venv --python 3.12 "$HOME/oreshnik/agent/venv"',
+        'uv pip install --python "$HOME/oreshnik/agent/venv/bin/python" -r "$HOME/oreshnik/agent/app/requirements.txt"',
+        'umask 077',
+        'cat > "$HOME/oreshnik/agent/env" <<EOF',
+        f"AGENT_TOKEN={token}",
+        'AGENT_DATA_DIR=$HOME/oreshnik/agent/data',
+        'AGENT_PORT=8100',
+        'AGENT_EXIT_ON_IDLE=1',
+        'AGENT_TOOL_PATH=$HOME/.local/oreshnik-node/bin',
+        'PATH=$HOME/.local/oreshnik-node/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin',
+        'EOF',
+        'chmod 600 "$HOME/oreshnik/agent/env"',
+        '"$HOME/oreshnik/agent/venv/bin/python" -c "import fastapi, uvicorn, httpx"',
+    ]
+    return "\n".join(lines) + "\n"
 
 def enigma_install_script() -> str:
     """Install the single-file EnIGMA agent as `~/.local/bin/oreshnik-enigma` (stdlib only, nothing to pip install)."""
@@ -81,11 +134,36 @@ class InstallCommands:
     strix: str
     enigma: str
     pull_image: str
+    node: str = ""
+    codex: str = ""
+    agentd: str = ""
 
 
-def default_commands(version: str | None = None, image: str | None = None) -> InstallCommands:
+def default_commands(version: str | None = None, image: str | None = None, *, agent_token: str = "", codex_version: str | None = None) -> InstallCommands:
     version = version or settings.strix_version
     image = image or settings.strix_sandbox_image
+    codex_version = codex_version or CODEX_VERSION_DEFAULT
+    node_dir = "$HOME/.local/oreshnik-node"
+    node_script = (
+        'export PATH="$HOME/.local/bin:$PATH"\n'
+        f'if [ ! -x "{node_dir}/bin/node" ]; then\n'
+        '  arch=$(uname -m); case "$arch" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch $arch"; exit 1;; esac\n'
+        "  name=$(curl -fsSL https://nodejs.org/dist/latest-v22.x/ | grep -o \"node-v22[^\\\"]*-linux-$a.tar.gz\" | head -n1)\n"
+        '  [ -n "$name" ] || { echo "node tarball not found"; exit 1; }\n'
+        '  curl -fsSL "https://nodejs.org/dist/latest-v22.x/$name" -o "$HOME/oreshnik-node.tgz"\n'
+        f'  mkdir -p "{node_dir}"\n'
+        f'  tar -xzf "$HOME/oreshnik-node.tgz" --strip-components=1 -C "{node_dir}"\n'
+        '  rm -f "$HOME/oreshnik-node.tgz"\n'
+        'fi\n'
+        f'export PATH="{node_dir}/bin:$PATH"\n'
+        'node --version && npm --version\n'
+    )
+    codex_script = (
+        'export PATH="$HOME/.local/oreshnik-node/bin:$HOME/.local/bin:$PATH"\n'
+        f'npm install -g --no-fund --no-audit --prefix "$HOME/.local/oreshnik-node" @openai/codex@{codex_version}\n'
+        'codex --version\n'
+    )
+    agentd_script = agentd_install_script(agent_token) if agent_token else ""
     return InstallCommands(
         docker=ENSURE_CURL
         + """
@@ -107,6 +185,9 @@ $SUDO usermod -aG docker "$(id -un)"
         ),
         enigma=enigma_install_script(),
         pull_image=f"docker pull {q(image)}\n",
+        node=node_script,
+        codex=codex_script,
+        agentd=agentd_script,
     )
 
 
@@ -147,6 +228,17 @@ def plan(state: RemoteState, commands: InstallCommands) -> list[Step]:
         steps.append(Step("enigma", "Установка EnIGMA (CTF-агент, вместе со Strix)", commands.enigma, False))
     if steps and (docker_touched or update_strix):
         steps.append(Step("image", "Загрузка образа песочницы Strix", commands.pull_image, False))
+    # «Код» on the runner: user-space Node + Codex CLI + agentd.
+    if commands.node and commands.codex and commands.agentd:
+        if not state.agent_ready:
+            if not state.uv and not any(s.key == "uv" for s in steps):
+                steps.append(Step("uv", "Установка uv (менеджер Python-инструментов)", commands.uv, False))
+            if not state.node_version:
+                steps.append(Step("node", "Установка Node.js 22 (для Codex CLI)", commands.node, False))
+            if not state.codex_path:
+                steps.append(Step("codex", f"Установка Codex CLI ({CODEX_VERSION_DEFAULT})", commands.codex, False))
+            if not state.agentd:
+                steps.append(Step("agentd", "Установка agentd (сервис «Код»)", commands.agentd, False))
 
     if not steps:
         return steps
@@ -162,7 +254,7 @@ def plan(state: RemoteState, commands: InstallCommands) -> list[Step]:
                 f"Автоматическая установка системных пакетов поддерживает только Debian и Ubuntu (на хосте: «{state.os_id or 'неизвестно'}»). "
                 f"Установите вручную: {'; '.join(root_steps)}."
             )
-    needs_curl = any(s.key in ("uv", "docker") for s in steps)
+    needs_curl = any(s.key in ("uv", "docker", "node") for s in steps)
     if needs_curl and not state.curl and not (state.can_root and state.apt_based):
         raise ProvisionError("Нужен curl, а установить его без прав root и apt нельзя — установите curl вручную.")
     return steps
@@ -173,6 +265,8 @@ class ProvisionOutcome:
     status: RunnerStatus
     detail: str
     enigma: bool = False
+    agent: bool = False
+    agent_token: str | None = None
 
 
 def _stream(conn: SshConnection, script: str, emit: Callable[[str], None]) -> int | None:
@@ -195,9 +289,16 @@ def _stream(conn: SshConnection, script: str, emit: Callable[[str], None]) -> in
         proc.close()
 
 
-def run_provision(runner: Runner, emit: Callable[[str], None], commands: InstallCommands | None = None) -> ProvisionOutcome:
+def run_provision(runner: Runner, emit: Callable[[str], None], commands: InstallCommands | None = None,
+                  *, agent_token: str | None = None) -> ProvisionOutcome:
     """Install what is missing on the runner's host. Never raises: the outcome (and the log) say what happened."""
-    commands = commands or default_commands()
+    agent_token = agent_token or (decrypt(runner.agent_token_enc) if runner.agent_token_enc else None)
+    if commands is None:
+        if agent_token is None:
+            import secrets
+
+            agent_token = secrets.token_hex(32)
+        commands = default_commands(agent_token=agent_token)
     try:
         target: SshTarget = target_for(runner)
         with SshConnection(target) as conn:
@@ -214,7 +315,10 @@ def run_provision(runner: Runner, emit: Callable[[str], None], commands: Install
         return ProvisionOutcome(RunnerStatus.offline, str(exc))
     if not steps:
         emit("Всё необходимое уже установлено — делать нечего.")
+    agent_failed = False
     for number, step in enumerate(steps, 1):
+        if agent_failed and step.key in ("node", "codex", "agentd"):
+            continue
         emit(f"▶ Шаг {number}/{len(steps)}: {step.title}")
         try:
             with SshConnection(target) as conn:  # a fresh login per step, so a new group membership applies to the next one
@@ -224,6 +328,10 @@ def run_provision(runner: Runner, emit: Callable[[str], None], commands: Install
             return ProvisionOutcome(RunnerStatus.offline, f"Установка остановилась на шаге «{step.title}»: {exc.message}")
         if status != 0:
             emit(f"✗ Шаг завершился с кодом {status}" if status is not None else "✗ Шаг не завершился")
+            if step.key in ("node", "codex", "agentd"):
+                emit("✗ Код не установлен — раннер готов для сканов, установку Кода можно повторить")
+                agent_failed = True
+                continue
             return ProvisionOutcome(RunnerStatus.offline, f"Установка остановилась на шаге «{step.title}» — подробности в журнале")
         emit("✓ Готово")
 
@@ -235,8 +343,10 @@ def run_provision(runner: Runner, emit: Callable[[str], None], commands: Install
         emit(f"✗ Не удалось проверить результат: {exc.message}")
         return ProvisionOutcome(RunnerStatus.offline, exc.message)
     status, detail = describe_state(after)
+    if agent_failed and status == RunnerStatus.online:
+        detail += " · Код не установлен — повторите установку"
     emit(("✓ " if status == RunnerStatus.online else "✗ ") + detail)
-    return ProvisionOutcome(status, detail, after.enigma)
+    return ProvisionOutcome(status, detail, after.enigma, after.agent_ready, agent_token)
 
 
 class LogBuffer:

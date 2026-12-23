@@ -62,7 +62,7 @@ function ScheduleForm({
   const [cron, setCron] = useState(schedule?.cron ?? "0 3 * * *");
   const [zone, setZone] = useState(schedule?.timezone ?? browserZone());
   const [runnerId, setRunnerId] = useState<number | null>(
-    schedule ? schedule.runner_id : (runners.find((r) => r.status === "online" && r.kind !== "ssh") ?? runners.find((r) => r.kind !== "ssh"))?.id ?? null
+    schedule ? schedule.runner_id : (runners.find((r) => r.status === "online" && r.kind !== "ssh") ?? runners.find((r) => r.kind !== "ssh") ?? runners[0])?.id ?? null
   );
   const [choice, setChoice] = useState<Choice | null>(
     schedule ? (schedule.llm_profile_id !== null ? resolveChoice(profiles, schedule.llm_profile_id, schedule.llm_model) : null) : defaultChoice(profiles)
@@ -211,14 +211,20 @@ function ScheduleForm({
 
       <div className="grid gap-5 sm:grid-cols-2">
         <Field label="Раннер">
-          <select className="field" value={runnerId ?? ""} onChange={(e) => setRunnerId(e.target.value ? Number(e.target.value) : null)} required aria-label="Раннер">
-            <option value="" disabled>— выберите —</option>
-            {runners.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name} · {KIND_LABEL[r.kind]}{r.status !== "online" ? ` · ${r.status}` : ""}
-              </option>
-            ))}
-          </select>
+          {runners.length === 0 ? (
+            <p className="text-xs leading-relaxed text-signal-warn">
+              У вас нет раннеров. <Link to="/runners" className="underline">Добавьте и установите раннер</Link>, чтобы создавать расписания.
+            </p>
+          ) : (
+            <select className="field" value={runnerId ?? ""} onChange={(e) => setRunnerId(e.target.value ? Number(e.target.value) : null)} required aria-label="Раннер">
+              <option value="" disabled>— выберите —</option>
+              {runners.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} · {KIND_LABEL[r.kind]}{r.status !== "online" ? ` · ${r.status}` : ""}
+                </option>
+              ))}
+            </select>
+          )}
         </Field>
         <Field label={needsProfile ? "Модель" : "Модель (для mock не нужна)"}>
           <ModelSelect profiles={profiles} value={choice} onChange={setChoice} required={needsProfile} noneLabel={needsProfile ? undefined : "— не использовать —"} label="Модель" />
@@ -402,7 +408,7 @@ export default function Schedules() {
 
   useEffect(() => {
     void load();
-    listRunners().then(setRunners).catch(() => undefined);
+    listRunners().then((r) => setRunners(r.filter((x) => x.is_own))).catch(() => undefined);
     listProfiles(true).then(setProfiles).catch(() => undefined);
   }, [load]);
 

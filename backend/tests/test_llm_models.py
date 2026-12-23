@@ -172,7 +172,8 @@ def test_a_model_needs_a_profile(client, operator, queued_only):
 
 
 def test_another_users_profile_cannot_be_used_to_pick_a_model(client, operator, admin, queued_only):
-    make_runner()
+    op_id = client.get("/api/auth/me", headers=operator).json()["id"]
+    make_runner(owner_id=op_id)
     pid = user_and_profile(client, admin, models=["a"])
     r = client.post("/api/scans", headers=operator, json={"targets": ["https://example.com"], "llm_profile_id": pid, "llm_model": "a"})
     assert r.status_code == 404
@@ -228,7 +229,7 @@ def finished(user, runner, profile_id, model):
 def test_a_continuation_keeps_the_model_unless_told_otherwise(client, operator, queued_only):
     user = make_user("c@example.com")
     h = auth_headers(client, "c@example.com")
-    runner = make_runner(RunnerKind.local)  # a mock run carries no LLM profile, so no model either
+    runner = make_runner(RunnerKind.local, owner_id=user.id)  # a mock run carries no LLM profile, so no model either
     pid = user_and_profile(client, h, models=["a", "b"])
     # a run can be active only once, so each case continues a scan of its own
     r = client.post(f"/api/scans/{finished(user, runner, pid, 'a').id}/continue", headers=h, json={"as_new_scan": True})

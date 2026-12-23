@@ -523,12 +523,28 @@ including a schedule that beat really fired into a scan, plus the earlier suites
 
 ## 15. SSH runners (phase 5)
 
-An SSH runner moves **only Strix itself** to another machine. Everything the panel builds on stays where it was: the scan's directory
-under `STRIX_RUNS_DIR` is still the source of truth, the log is still `oreshnik.log`, results are still read from
-`scan-<id>/strix_runs/<name>/`, and the live cost, the agent feed, the budget bar, cancel, schedules, cost accounting and
-"Продолжить" work unchanged. Migration `0007` adds `ssh_host_key`, `ssh_host_key_pending`, `provision_log`, `provision_started_at`;
-the host, port, user and the (Fernet-encrypted) private key were already in the model; migration `0008` adds the encrypted password
-(`ssh_password_enc`).
+An SSH runner moves **Strix, EnIGMA and the remote «Код» (agentd + Codex CLI)** to another machine. For scans everything the
+panel builds on stays where it was: the scan's directory under `STRIX_RUNS_DIR` is still the source of truth, the log is still
+`oreshnik.log`, results are still read from `scan-<id>/strix_runs/<name>/`, and the live cost, the agent feed, the budget bar,
+cancel, schedules, cost accounting and "Продолжить" work unchanged. Migration `0007` adds `ssh_host_key`, `ssh_host_key_pending`,
+`provision_log`, `provision_started_at`; the host, port, user and the (Fernet-encrypted) private key were already in the model;
+migration `0008` adds the encrypted password (`ssh_password_enc`).
+
+### Personal runners: owners, not a shared pool
+Migration `0027_runner_ownership` adds `runners.owner_id` (NOT NULL, FK `users.id` ON DELETE CASCADE, backfilled to the first admin),
+makes runner names unique **per owner** (`uq_runners_owner_name`), adds `agent_installed` / `agent_token_enc`, and adds a nullable
+`agent_sessions.runner_id` (FK `runners.id` ON DELETE SET NULL). Every runner belongs to exactly one account:
+
+- **Operators (and admins) manage only their own runners** — create, check, trust/forget the host key, install, view the log,
+  edit, delete. `GET /api/runners` returns the owner's full rows; for an admin it additionally appends **other users' runners as
+  status only** (`is_own=false`: name, owner, kind, status/status_detail, last seen, no SSH details, fingerprints, limits, log or
+  buttons). Viewers get an empty list and every mutation is `403`. Touching someone else's runner by id is `404`.
+- **Using a runner is owner-only** in every feature: scans and scan continuation, schedules (validated at creation and again when
+  the schedule fires), EnIGMA hosts/sessions, «Операции» (admin-only feature, still only the admin's own runners) and «Код».
+  A foreign `runner_id` is rejected with `404`.
+- Default mock runner created by bootstrap belongs to the admin.
+- The **local** runner kind keeps the existing per-user Docker container Codex; mock gives no «Код». `runners.py`'s
+  local/ssh readiness checks are unchanged, except that a local runner is selected for «Код» only when its status is online.
 
 ### Trust: the host key is pinned, never learned silently
 - **First contact looks, it does not log in.** The first check fetches the host's public key (no credentials are sent — the host
@@ -585,8 +601,8 @@ key or a changed host key (needs attention), `offline` for unreachable or incomp
    "Потеряно соединение…" — the same outcome as a worker dying under a local scan. If the *worker* is lost, the reaper does the same
    cleanup on the host (`cleanup_remote`).
 
-Only administrators create or edit runners, so only they can make the panel connect to an address; operators and viewers see
-status only. Rules: creating a scan (or a schedule firing) on a host whose key is not confirmed, or that is being installed, is refused up front
+Only a runner's owner can make the panel connect to its address; other operators see nothing and admins see foreign runners only
+as status. Rules: creating a scan (or a schedule firing) on a host whose key is not confirmed, or that is being installed, is refused up front
 (a schedule is then switched off with that reason); **local filesystem paths are refused on an SSH runner** (they would point at the
 runner's disk, not the panel's); real runners still need an LLM profile, and the profile's key is sent to the host, into the Strix
 process environment — choose hosts you trust with it. "Strix touched `run.json`" is now judged by content (hash), not file time: a
@@ -594,9 +610,11 @@ run fetched back from a host is a new file even when nothing changed, and that w
 like "vulnerabilities found".
 
 ### Installing what is missing (`services/provision.py`)
-"Установить" (admin, confirmed hosts only) looks at the host first and builds a **plan** of only the missing steps, then runs them one
+"Установить" (owner, confirmed hosts only) looks at the host first and builds a **plan** of only the missing steps, then runs them one
 by one, each in a fresh login (so a new `docker` group membership applies to the next step), streaming everything into a log the UI
-polls. A failing step stops the installation; nothing is retried behind the user's back.
+polls. A failing core step stops the installation; nothing is retried behind the user's back. The «Код» steps (user-space, no root)
+run after the scan stack; if one of them fails the runner stays `online` for scans, `agent_installed=false`, the log says so and
+pressing "Установить" again finishes only what is still missing (the same `AGENT_TOKEN` is reused).
 
 | Step | How | Needs root |
 |---|---|---|
@@ -604,11 +622,35 @@ polls. A failing step stops the installation; nothing is retried behind the user
 | python3, util-linux (`setsid`) | apt | yes |
 | uv, then Strix | uv installer; `uv tool install --python 3.12 --force strix-agent==<STRIX_VERSION>` for the user | no |
 | sandbox image | `docker pull <STRIX_SANDBOX_IMAGE>` (large; otherwise the first scan waits for it) | no |
+| node | Node.js 22 tarball from nodejs.org unpacked into `~/.local/oreshnik-node` | no |
+| codex | `npm install -g --prefix ~/.local/oreshnik-node @openai/codex@0.169.0` | no |
+| agentd | agentd sources unpacked into `~/oreshnik/agent/app`, `uv venv --python 3.12`, dependencies installed, env file 0600 with `AGENT_TOKEN` (generated once, stored Fernet-encrypted in `agent_token_enc`) and PATH; the script goes over stdin so the token never appears in a command line | no |
 
 System packages are installed only on Debian/Ubuntu and only with root or passwordless sudo; otherwise the panel says exactly what is
 missing and what to do. Versions are pinned to what the panel was verified against (`STRIX_VERSION=1.7.0`) and quoted, so a hostile
 value cannot become a command. One installation at a time; an installation lost with its worker stops blocking the runner after
 90 minutes; the log is cleaned of terminal escapes and capped at 200 kB.
+
+### «Код» on an SSH runner (tunnel and lifecycle)
+- **Nothing listens outside the runner.** agentd on the runner binds `127.0.0.1:8100` only. The panel/worker connects over SSH and
+  opens a `direct-tcpip` channel to that loopback port (`SshConnection.forward_tcp`, asyncssh `open_connection`); a local
+  `127.0.0.1:<ephemeral>` listener in the panel/worker process pipes bytes into it. `services/agent_tunnel.py` caches one
+  `(SshConnection, port)` per runner, recreates it if the SSH connection closed, closes it on runner delete / host-address change /
+  credential or host-key reset and on API shutdown.
+- **Start on demand:** `services/agent_runner.ensure_started` runs `curl /health` over SSH and, if agentd is not up, starts
+  `uvicorn main:app --host 127.0.0.1 --port 8100` with the provisioned env via `setsid nohup`, then waits for `/health`
+  (agentd exits when idle). Start attempts are cached for 30 s.
+- **Target resolution** (`services/agent_target.py`): a session's pinned `runner_id` determines the target. SSH runner →
+  `http://127.0.0.1:<tunnel port>` with the runner's own `AGENT_TOKEN`; local runner → existing local container Codex path;
+  legacy sessions with `runner_id=NULL` keep the local path (and standalone dev mode keeps `AGENT_URL`). A mismatched owner/kind
+  raises unavailable.
+- **Choice when creating a session** (`GET /api/agent/health`, `select_runner`): the owner's first online SSH runner with
+  `agent_installed=true` and a confirmed host key; otherwise the owner's online local runner; mock is ignored. If neither is ready,
+  health reports `needs_runner` / `needs_install` / `offline` with a reason and the Code page shows onboarding (add SSH runner →
+  confirm host key → install). The chosen runner is stored in `agent_sessions.runner_id`; the session does not move later.
+- **Limitation:** Codex on a user's SSH runner runs as that user without the per-user Docker container isolation used by local
+  runners (and sees host tools/files available to that account). The inbound listener proxy (§27) is refused with `409` for remote
+  sessions because it targets the panel-side container network. Listener tokens/notes are not passed to remote turns.
 
 ### Tests
 **Backend: 138 new tests (561 in total)** — 36 for the SSH layer, 18 for host-key trust and checks, 33 for scans on a host, 30 for
@@ -1268,6 +1310,7 @@ outside world ──TCP:4444──> backend (published, default Compose network)
   bridge), so binding one interface breaks external access once that user's agent container is started.
   It is a dumb byte pipe both ways; it does not look inside the connection. `DELETE` closes it; `GET` reports it (also folded into
   `AgentSessionOut.listener_port`, shown in the session's settings in the panel). One port per session at a time — opening a second closes the first.
+- **Remote sessions have no listener:** when a session's runner is an SSH runner the listener endpoints return `409` (the proxy targets the panel-side container network) and the UI hides the listener controls. Local-runner sessions keep the behaviour below.
 - **The agent, not the panel, listens.** The proxy does not create a socket inside the container: the agent itself has to bind that port
   (`nc -lp 4444`, a short Python server, whatever the task calls for) with an ordinary shell command, same as any other command it runs. A
   connection to the published port before that happens is accepted and closed at once (nothing to proxy to yet) — not left hanging.

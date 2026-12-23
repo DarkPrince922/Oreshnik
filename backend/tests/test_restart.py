@@ -58,6 +58,7 @@ def test_a_second_click_is_refused(client, operator, mock_runner, queued_only):
 def test_somebody_elses_scan_restarts_only_as_a_new_scan_on_your_key(client, admin, operator, mock_runner, queued_only):
     scan = never_started(client, operator, mock_runner, instruction="original task", targets=["https://a.example"])
     assert resume(client, admin, scan.id).status_code == 403
+    make_runner(owner_id=me(client, admin), name="admin-mock")
     r = resume(client, admin, scan.id, as_new_scan=True)
     assert r.status_code == 201
     new = r.json()
@@ -68,7 +69,7 @@ def test_somebody_elses_scan_restarts_only_as_a_new_scan_on_your_key(client, adm
 
 
 def test_the_real_cli_is_started_from_scratch_not_resumed(client, operator, local_strix):
-    runner = make_runner(RunnerKind.local, "local")
+    runner = make_runner(RunnerKind.local, "local", owner_id=me(client, operator))
     profile = make_profile(me(client, operator), key="sk-live-key-9999999999")
     scan = make_scan(me(client, operator), runner.id, profile_id=profile.id, instruction="fail")
     assert scan_run(scan.id) == "failed"  # the fake Strix exits before writing a run, like a failed LLM preflight
@@ -86,7 +87,7 @@ def test_the_real_cli_is_started_from_scratch_not_resumed(client, operator, loca
 
 
 def test_a_real_runner_still_needs_your_own_profile(client, operator, local_strix, queued_only):
-    runner = make_runner(RunnerKind.local, "local")
+    runner = make_runner(RunnerKind.local, "local", owner_id=me(client, operator))
     scan = never_started(client, operator, runner)  # no profile on the scan
     r = resume(client, operator, scan.id)
     assert r.status_code == 422 and "LLM-профиль" in r.json()["detail"]

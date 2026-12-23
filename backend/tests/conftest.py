@@ -134,9 +134,26 @@ def viewer(client):
     return auth_headers(client, "view@example.com")
 
 
-def make_runner(kind: RunnerKind = RunnerKind.mock, name: str | None = None) -> Runner:
+def _default_owner_id(db) -> int:
+    from sqlalchemy import select
+    from app.models.user import Role, User
+
+    owner = db.scalar(select(User).where(User.role == Role.admin).order_by(User.id))
+    if owner is None:
+        owner = db.scalar(select(User).order_by(User.id))
+    if owner is None:
+        owner = User(email="runner-owner@example.com", password_hash=hash_password("password123"), role=Role.admin)
+        db.add(owner)
+        db.flush()
+    return owner.id
+
+
+def make_runner(kind: RunnerKind = RunnerKind.mock, name: str | None = None, *, owner_id: int | None = None) -> Runner:
     with SessionLocal() as db:
-        runner = Runner(name=name or f"{kind.value}-runner", kind=kind, status=RunnerStatus.online)
+        runner = Runner(
+            name=name or f"{kind.value}-runner", kind=kind, status=RunnerStatus.online,
+            owner_id=owner_id if owner_id is not None else _default_owner_id(db),
+        )
         db.add(runner)
         db.commit()
         db.refresh(runner)
@@ -203,7 +220,7 @@ def fake_host(tmp_path):
     host.stop()
 
 
-def make_ssh_runner(host, name: str = "remote", *, trusted: bool = False, status=None, password: str | None = None, with_key: bool = True):
+def make_ssh_runner(host, name: str = "remote", *, trusted: bool = False, status=None, password: str | None = None, with_key: bool = True, owner_id: int | None = None):
     """An SSH runner row pointing at a FakeHost (key and/or password are stored encrypted, like the API does)."""
     from app.core.crypto import encrypt
     from app.models.runner import Runner, RunnerKind, RunnerStatus
@@ -211,6 +228,7 @@ def make_ssh_runner(host, name: str = "remote", *, trusted: bool = False, status
     with SessionLocal() as db:
         runner = Runner(
             name=name, kind=RunnerKind.ssh, status=status or RunnerStatus.offline, status_detail="Ещё не проверялся",
+            owner_id=owner_id if owner_id is not None else _default_owner_id(db),
             ssh_host="127.0.0.1", ssh_port=host.port, ssh_user=host.user,
             ssh_key_enc=encrypt(host.client_key_pem) if with_key else None,
             ssh_password_enc=encrypt(password) if password else None,

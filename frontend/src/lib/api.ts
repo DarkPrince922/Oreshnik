@@ -117,6 +117,11 @@ export interface Runner {
   status_detail: string | null;
   last_seen_at: string | null;
   created_at: string;
+  /** Owner of the runner; `is_own` is false for runners other users see as status only. */
+  owner_id: number;
+  owner_email: string | null;
+  is_own: boolean;
+  is_provisioning: boolean;
   ssh_host: string | null;
   ssh_port: number | null;
   ssh_user: string | null;
@@ -133,6 +138,8 @@ export interface Runner {
   max_targets: number | null;
   /** EnIGMA (CTF-агент) установлен на этом SSH-раннере вместе со Strix. */
   enigma_installed: boolean;
+  /** «Код» (agentd + Node + Codex CLI) установлен на этом SSH-раннере. */
+  agent_installed: boolean;
 }
 
 export interface Health {
@@ -557,6 +564,10 @@ export interface AgentSession {
   event_count: number;
   /** A listener open for this session right now (see docs/ARCHITECTURE.md §27), or null. */
   listener_port: number | null;
+  /** The runner the session is pinned to; null for legacy sessions and the local container. */
+  runner_id: number | null;
+  runner_name: string | null;
+  runner_kind: RunnerKind | null;
   created_at: string;
   updated_at: string;
 }
@@ -625,7 +636,19 @@ export interface AgentFilePreview {
 }
 
 const A = "/api/agent/sessions";
-export const getAgentHealth = async () => (await api.get<{ ok: boolean; detail: string }>("/api/agent/health")).data;
+export type AgentHealthState = "ready" | "needs_runner" | "needs_install" | "offline";
+export interface AgentHealth {
+  ok: boolean;
+  detail: string;
+  state?: AgentHealthState;
+  runner_id?: number | null;
+  runner_name?: string | null;
+  runner_kind?: RunnerKind | null;
+  version?: string;
+  codex?: { ok: boolean; detail: string };
+  error?: string;
+}
+export const getAgentHealth = async () => (await api.get<AgentHealth>("/api/agent/health")).data;
 export const listAgentSessions = async () => (await api.get<AgentSession[]>(A)).data;
 export const createAgentSession = async (body: AgentSessionInput) => (await api.post<AgentSession>(A, body)).data;
 export const getAgentSession = async (id: number) => (await api.get<AgentSession>(`${A}/${id}`)).data;

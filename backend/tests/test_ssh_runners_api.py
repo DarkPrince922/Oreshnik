@@ -71,13 +71,17 @@ def test_a_fingerprint_that_changed_between_looking_and_confirming_is_refused(cl
     assert r.status_code == 409 and load_runner(rid).ssh_host_key is None
 
 
-def test_only_admins_manage_host_keys(client, admin, operator, viewer, fake_host):
+def test_only_the_owner_manages_host_keys(client, admin, operator, viewer, fake_host):
     rid = create(client, admin, fake_host).json()["id"]
     check(client, admin, rid)
+    # An operator cannot see or touch somebody else's runner; a viewer cannot use runner APIs at all.
+    assert client.post(f"/api/runners/{rid}/trust-host-key", headers=operator, json={"fingerprint": "SHA256:x" * 6}).status_code == 404
+    assert client.post(f"/api/runners/{rid}/forget-host-key", headers=operator).status_code == 404
     for headers in (operator, viewer):
-        assert client.post(f"/api/runners/{rid}/trust-host-key", headers=headers, json={"fingerprint": "SHA256:x" * 6}).status_code == 403
-        assert client.post(f"/api/runners/{rid}/forget-host-key", headers=headers).status_code == 403
+        assert client.post(f"/api/runners/{rid}/trust-host-key", headers=headers, json={"fingerprint": "SHA256:x" * 6}).status_code in (403, 404)
+        assert client.post(f"/api/runners/{rid}/forget-host-key", headers=headers).status_code in (403, 404)
     assert client.post(f"/api/runners/{rid}/trust-host-key", json={"fingerprint": "SHA256:x" * 6}).status_code == 401
+    assert client.post(f"/api/runners/{rid}/forget-host-key", headers=viewer).status_code == 403
 
 
 def test_the_actions_exist_only_for_ssh_runners(client, admin):
@@ -177,9 +181,8 @@ def test_secrets_stay_secret(client, admin, operator, fake_host):
     assert row.ssh_key_enc != fake_host.client_key_pem and decrypt(row.ssh_key_enc) == fake_host.client_key_pem
     body = client.get("/api/runners", headers=admin).text
     assert fake_host.client_key_pem.splitlines()[1] not in body and "PRIVATE KEY" not in body
-    # an operator sees the runner but none of its connection details or key fingerprints
-    seen = next(r for r in client.get("/api/runners", headers=operator).json() if r["id"] == rid)
-    assert seen["ssh_host"] is None and seen["ssh_host_key_pending_fingerprint"] is None and seen["has_ssh_key"] is False
+    # another user does not see the runner (and so none of its connection details, secrets or fingerprints)
+    assert all(r["id"] != rid for r in client.get("/api/runners", headers=operator).json())
 
 
 # ── the periodic check ──────────────────────────────────────────────────

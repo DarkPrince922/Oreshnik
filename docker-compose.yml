@@ -41,6 +41,7 @@ services:
       POSTGRES_HOST: postgres
     volumes:
       - ./backend:/app
+      - ./agentd:/opt/oreshnik-agentd:ro
       - strix_runs:/data/strix_runs
       - agent_control:/control:ro
     ports:
@@ -74,6 +75,7 @@ services:
       POSTGRES_HOST: postgres
     volumes:
       - ./backend:/app
+      - ./agentd:/opt/oreshnik-agentd:ro
       - strix_runs:/data/strix_runs
       # EnIGMA: per-session working directories (attachments and spec files) for local CTF sessions.
       - enigma_runs:/data/enigma
@@ -101,6 +103,7 @@ services:
       POSTGRES_HOST: postgres
     volumes:
       - ./backend:/app
+      - ./agentd:/opt/oreshnik-agentd:ro
       - agent_control:/control:ro
     depends_on:
       - backend

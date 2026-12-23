@@ -1,8 +1,8 @@
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Enum, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 
@@ -26,9 +26,13 @@ class RunnerStatus(str, enum.Enum):
 
 class Runner(Base):
     __tablename__ = "runners"
+    __table_args__ = (UniqueConstraint("owner_id", "name", name="uq_runners_owner_name"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(100), unique=True)
+    # Every runner belongs to one account: only the owner manages and uses it. Admins see other owners' runners as status only.
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    owner = relationship("User")
+    name: Mapped[str] = mapped_column(String(100))
     kind: Mapped[RunnerKind] = mapped_column(Enum(RunnerKind, name="runner_kind"))
     status: Mapped[RunnerStatus] = mapped_column(
         Enum(RunnerStatus, name="runner_status"), default=RunnerStatus.offline
@@ -51,6 +55,9 @@ class Runner(Base):
     max_targets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # EnIGMA CTF agent is installed on this host (provisioned together with Strix); it can run EnIGMA sessions.
     enigma_installed: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # agentd + Codex CLI installed on this host (user-space); required for «Код» on this runner.
+    agent_installed: Mapped[bool] = mapped_column(default=False, server_default="false")
+    agent_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     provision_log: Mapped[str | None] = mapped_column(Text, nullable=True)
     provision_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(

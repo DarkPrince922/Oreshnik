@@ -32,8 +32,8 @@ def cont(client, headers, sid, **body):
 
 
 @pytest.fixture
-def mock_runner():
-    return make_runner()
+def mock_runner(client, operator):
+    return make_runner(owner_id=client.get("/api/auth/me", headers=operator).json()["id"])
 
 
 @pytest.fixture
@@ -151,12 +151,17 @@ def test_permissions(client, admin, operator, viewer, mock_runner):
     other = make_user("op2@example.com")
     from tests.conftest import auth_headers
     assert cont(client, auth_headers(client, "op2@example.com"), sid, instruction="x").status_code == 404
-    assert cont(client, admin, sid, instruction="x").status_code == 201  # admins may continue anyone's scan
+    # An admin may fork someone else's scan only onto their own runner.
+    admin_id = client.get("/api/auth/me", headers=admin).json()["id"]
+    make_runner(owner_id=admin_id, name="admin-mock")
+    assert cont(client, admin, sid, instruction="x").status_code == 201
     assert cont(client, operator, 99999, instruction="x").status_code == 404
 
 
 def test_the_continuation_belongs_to_whoever_started_it(client, admin, operator, mock_runner):
     sid = create(client, operator).json()["id"]
+    admin_id = client.get("/api/auth/me", headers=admin).json()["id"]
+    make_runner(owner_id=admin_id, name="admin-mock")
     child = cont(client, admin, sid, instruction="x").json()
     assert child["owner_email"] == "admin@example.com"
     ops_view = client.get(f"/api/scans/{sid}", headers=operator).json()
@@ -196,16 +201,19 @@ def test_the_active_scan_limit_applies(client, operator, mock_runner, queued_onl
     assert cont(client, operator, parent.id, instruction="a").status_code == 429
 
 
-def test_a_real_runner_uses_your_own_profile(client, admin, operator, local_strix, queued_only):
-    local = make_runner(RunnerKind.local, "local")
+def test_a_real_runner_uses_your_own_profile(client, admin, operator, local_strix, queued_only, monkeypatch):
     op_id = client.get("/api/auth/me", headers=operator).json()["id"]
+    local = make_runner(RunnerKind.local, "local", owner_id=op_id)
     profile = make_profile(op_id, name="mine")
     parent = make_scan(op_id, local.id, status=ScanStatus.succeeded, run_name="r1", profile_id=profile.id)
     _fake_run_dir(parent.id)
     child = cont(client, operator, parent.id, instruction="a")
     assert child.status_code == 201 and child.json()["llm_profile_name"] == "mine"  # defaults to the parent's, as it is yours
-    # an admin does not inherit somebody else's key...
+    # an admin does not inherit somebody else's key: forking runs on the admin's own local runner...
     client.post(f"/api/scans/{child.json()['id']}/cancel", headers=operator)
+    admin_id = client.get("/api/auth/me", headers=admin).json()["id"]
+    make_runner(RunnerKind.local, "admin-local", owner_id=admin_id)
+    monkeypatch.setattr(settings, "default_runner", "local")
     r = cont(client, admin, parent.id, instruction="x")
     assert r.status_code == 422 and "свой LLM-профиль" in r.json()["detail"]
     # ...and cannot borrow it either
@@ -232,7 +240,7 @@ def test_strix_budget_is_for_the_whole_run_so_a_limit_below_the_spend_is_refused
 
 def test_a_deleted_runner_blocks_continuing(client, admin, operator, mock_runner):
     sid = create(client, operator).json()["id"]
-    client.delete(f"/api/runners/{mock_runner.id}", headers=admin)
+    client.delete(f"/api/runners/{mock_runner.id}", headers=operator)
     r = cont(client, operator, sid, instruction="x")
     assert r.status_code == 409 and "Раннер" in r.json()["detail"]
 
@@ -241,7 +249,7 @@ def test_a_deleted_runner_blocks_continuing(client, admin, operator, mock_runner
 
 def local_parent(client, operator, tmp_state="ok_findings"):
     me = client.get("/api/auth/me", headers=operator).json()["id"]
-    runner = make_runner(RunnerKind.local, "local")
+    runner = make_runner(RunnerKind.local, "local", owner_id=me)
     profile = make_profile(me, key="sk-live-key-9999999999")
     parent = make_scan(me, runner.id, profile_id=profile.id, instruction=tmp_state)
     assert scan_run(parent.id) == "vulns_found"

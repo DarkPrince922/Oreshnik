@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { MODE_META } from "../components/scan";
-import { Button, Card, ErrorNote, Field, PageHeader, Spinner } from "../components/ui";
+import { Button, Card, EmptyState, ErrorNote, Field, PageHeader, Spinner } from "../components/ui";
 import ModelSelect from "../components/ModelSelect";
 import { createScan, errorMessage, listProfiles, listRunners, type LLMProfile, type Runner, type ScanMode } from "../lib/api";
 import { defaultChoice, modelToSend, type Choice } from "../lib/modelChoice";
@@ -42,9 +42,10 @@ export default function NewScan() {
     Promise.all([listRunners(), listProfiles(true)])
       .then(([r, p]) => {
         if (!alive) return;
-        setRunners(r);
+        const own = r.filter((x) => x.is_own);
+        setRunners(own);
         setProfiles(p);
-        const preferred = r.find((x) => x.status === "online" && x.kind !== "ssh") ?? r.find((x) => x.kind !== "ssh");
+        const preferred = own.find((x) => x.status === "online" && x.kind !== "ssh") ?? own.find((x) => x.kind !== "ssh") ?? own[0];
         setRunnerId(preferred?.id ?? null);
         setChoice(defaultChoice(p));
       })
@@ -85,6 +86,16 @@ export default function NewScan() {
 
   if (loadError) return <ErrorNote message={loadError} />;
   if (!runners || !profiles) return <div className="flex justify-center py-20"><Spinner className="h-6 w-6" /></div>;
+  if (runners.length === 0) return (
+    <>
+      <PageHeader title="Новый скан" subtitle="Тестируйте только системы, которыми владеете или на которые есть письменное разрешение." />
+      <EmptyState
+        title="Нет раннера"
+        text="Добавьте SSH-раннер и установите его в разделе «Раннеры» — после этого можно будет запускать сканы и «Код»."
+        action={<Link to="/runners"><Button variant="primary">К раннерам</Button></Link>}
+      />
+    </>
+  );
 
   return (
     <div className="w-full">

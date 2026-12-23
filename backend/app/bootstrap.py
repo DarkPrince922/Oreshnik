@@ -46,8 +46,12 @@ def ensure_admin(db: Session) -> None:
 def ensure_mock_runner(db: Session) -> None:
     if db.scalar(select(Runner.id).limit(1)) is not None:
         return
+    admin_id = db.scalar(select(User.id).where(User.role == Role.admin).order_by(User.id))
+    if admin_id is None:
+        return
     db.add(
         Runner(
+            owner_id=admin_id,
             name="mock",
             kind=RunnerKind.mock,
             status=RunnerStatus.online,

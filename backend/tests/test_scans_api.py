@@ -20,8 +20,8 @@ def create(client, headers, **body):
 
 
 @pytest.fixture
-def mock_runner():
-    return make_runner()
+def mock_runner(client, operator):
+    return make_runner(owner_id=client.get("/api/auth/me", headers=operator).json()["id"])
 
 
 # ── creation ────────────────────────────────────────────────────────────
@@ -59,6 +59,7 @@ def test_local_paths_are_admin_only(client, admin, operator, mock_runner, queued
         r = create(client, operator, targets=[path])
         assert r.status_code == 403, path
     assert create(client, operator, targets=["https://ok.com", "/etc"]).status_code == 403
+    make_runner(owner_id=client.get("/api/auth/me", headers=admin).json()["id"], name="admin-mock")
     assert create(client, admin, targets=["./my-project"]).status_code == 201
 
 
@@ -67,7 +68,8 @@ def test_duplicate_targets_collapse(client, operator, mock_runner, queued_only):
 
 
 def test_real_runner_requires_a_profile_and_it_must_be_yours(client, operator, admin, queued_only):
-    local = make_runner(RunnerKind.local, "local")
+    op_id = client.get("/api/auth/me", headers=operator).json()["id"]
+    local = make_runner(RunnerKind.local, "local", owner_id=op_id)
     assert create(client, operator, runner_id=local.id).status_code == 422
     admin_id = client.get("/api/auth/me", headers=admin).json()["id"]
     foreign = make_profile(admin_id)
@@ -97,6 +99,7 @@ def test_the_limit_is_per_user_and_frees_up_when_scans_finish(client, admin, ope
     monkeypatch.setattr(settings, "max_active_scans_per_user", 1)
     first = create(client, operator).json()["id"]
     assert create(client, operator).status_code == 429
+    make_runner(owner_id=client.get("/api/auth/me", headers=admin).json()["id"], name="admin-mock")
     assert create(client, admin).status_code == 201  # someone else's quota is separate
     client.post(f"/api/scans/{first}/cancel", headers=operator)
     assert create(client, operator).status_code == 201
@@ -116,6 +119,7 @@ def test_queue_outage_marks_the_scan_failed_and_returns_503(client, operator, mo
 
 def test_operators_see_only_their_scans_while_admins_and_viewers_see_all(client, admin, operator, viewer, mock_runner, queued_only):
     mine = create(client, operator).json()["id"]
+    make_runner(owner_id=client.get("/api/auth/me", headers=admin).json()["id"], name="admin-mock")
     theirs = create(client, admin).json()["id"]
     other_op = make_user("op2@example.com")
     other = make_scan(other_op.id, mock_runner.id).id
@@ -212,7 +216,8 @@ def test_deleting_a_scan_deletes_its_findings(client, operator, mock_runner):
 
 def test_deleting_the_runner_or_profile_keeps_the_scan(client, admin, operator, mock_runner):
     sid = create(client, operator).json()["id"]
-    assert client.delete(f"/api/runners/{mock_runner.id}", headers=admin).status_code == 204
+    assert client.delete(f"/api/runners/{mock_runner.id}", headers=admin).status_code == 404
+    assert client.delete(f"/api/runners/{mock_runner.id}", headers=operator).status_code == 204
     body = client.get(f"/api/scans/{sid}", headers=operator).json()
     assert body["runner_id"] is None and body["runner_name"] is None and body["status"] == "vulns_found"
 

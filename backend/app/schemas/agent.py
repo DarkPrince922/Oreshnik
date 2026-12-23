@@ -150,6 +150,9 @@ class AgentSessionOut(BaseModel):
     cancel_requested: bool
     event_count: int
     listener_port: int | None   # a listener open for this session right now, or None
+    runner_id: int | None = None
+    runner_name: str | None = None
+    runner_kind: str | None = None
     created_at: datetime
     updated_at: datetime
 

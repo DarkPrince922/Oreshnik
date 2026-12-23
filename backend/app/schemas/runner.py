@@ -95,6 +95,10 @@ class RunnerOut(BaseModel):
     status_detail: str | None
     last_seen_at: datetime | None
     created_at: datetime
+    owner_id: int | None = None
+    owner_email: str | None = None
+    is_own: bool = True
+    is_provisioning: bool = False
     # Visible to everyone: it explains why a scan is refused.
     max_scans_per_user: int | None = None            # as set (None = the panel default)
     effective_max_scans_per_user: int = 0            # what is actually applied
@@ -111,6 +115,7 @@ class RunnerOut(BaseModel):
     has_provision_log: bool = False
     # EnIGMA installed alongside Strix on this runner (visible to everyone who may use «Агент»)
     enigma_installed: bool = False
+    agent_installed: bool = False
 
 
 class TrustHostKey(BaseModel):

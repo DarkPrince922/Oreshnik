@@ -1169,7 +1169,7 @@ def test_container_selection_is_derived_from_authenticated_owner(client, wired, 
     two = new_session(client, b, openai_profile(second.id))
     selected = []
 
-    def resolve(owner):
+    def resolve(owner, runner_id=None):
         selected.append(owner)
         return agent_target.Target(wired.url, TOKEN)
 

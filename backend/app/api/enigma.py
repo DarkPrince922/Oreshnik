@@ -79,12 +79,12 @@ def _usable_profile(db: Session, user: User, profile_id: int, model: str | None)
     return profile
 
 
-def _usable_runner(db: Session, runner_id: int | None) -> Runner | None:
+def _usable_runner(db: Session, user: User, runner_id: int | None) -> Runner | None:
     if runner_id is None:
         return None
-    runner = db.get(Runner, runner_id)
+    runner = db.scalar(select(Runner).where(Runner.id == runner_id, Runner.owner_id == user.id))
     if runner is None or runner.kind != RunnerKind.ssh:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Этот раннер не подходит для EnIGMA")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Раннер не найден")
     if not runner.enigma_installed or runner.status != RunnerStatus.online:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -172,7 +172,7 @@ def _scan_description(scan: Scan, files: list[str], findings_count: int, report_
 def list_hosts(user: User = Depends(require_agent_user), db: Session = Depends(get_db)) -> list[EnigmaHostOut]:
     """Where an EnIGMA session may run: always the local panel server, plus SSH runners provisioned with Strix + EnIGMA."""
     hosts = [EnigmaHostOut(id=None, name="Локальный сервер панели", kind="local", available=True, detail="По умолчанию")]
-    runners = db.scalars(select(Runner).where(Runner.kind == RunnerKind.ssh).order_by(Runner.id))
+    runners = db.scalars(select(Runner).where(Runner.kind == RunnerKind.ssh, Runner.owner_id == user.id).order_by(Runner.id))
     for runner in runners:
         if not runner.enigma_installed:
             continue
@@ -195,7 +195,7 @@ def create_session(
     body: EnigmaSessionCreate, user: User = Depends(require_agent_user), db: Session = Depends(get_db)
 ) -> EnigmaSessionOut:
     _usable_profile(db, user, body.llm_profile_id, body.llm_model)
-    runner = _usable_runner(db, body.runner_id)
+    runner = _usable_runner(db, user, body.runner_id)
     count = db.scalar(select(func.count()).select_from(EnigmaSession).where(EnigmaSession.user_id == user.id))
     from app.core.config import settings
 
@@ -282,7 +282,7 @@ def start_session(session_id: int, user: User = Depends(require_agent_user), db:
     if session.llm_profile_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "LLM-профиль удалён — создайте новую сессию")
     _usable_profile(db, user, session.llm_profile_id, session.llm_model)
-    _usable_runner(db, session.runner_id)
+    _usable_runner(db, user, session.runner_id)
     from app.core.config import settings
 
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ENIGMA_START_LOCK})

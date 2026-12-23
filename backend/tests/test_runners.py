@@ -10,12 +10,27 @@ def ssh_body(**over):
     return body
 
 
-def test_only_admin_mutates_runners(client, admin, operator, viewer):
-    for h in (operator, viewer):
-        assert client.post("/api/runners", headers=h, json={"name": "m", "kind": "mock"}).status_code == 403
-        assert client.delete("/api/runners/1", headers=h).status_code == 403
-        assert client.post("/api/runners/1/check", headers=h).status_code == 403
-    assert client.post("/api/runners", headers=admin, json={"name": "m", "kind": "mock"}).status_code == 201
+def test_owners_manage_their_runners_and_viewers_cannot(client, admin, operator, viewer):
+    # Operator creates and manages their own runner; viewer has no access at all.
+    own = client.post("/api/runners", headers=operator, json={"name": "m", "kind": "mock"})
+    assert own.status_code == 201 and own.json()["is_own"] is True
+    rid = own.json()["id"]
+    assert client.post(f"/api/runners/{rid}/check", headers=operator).status_code == 200
+    assert client.patch(f"/api/runners/{rid}", headers=operator, json={"name": "m2"}).status_code == 200
+    assert client.delete(f"/api/runners/{rid}", headers=operator).status_code == 204
+
+    # Viewers cannot create or touch runners.
+    assert client.post("/api/runners", headers=viewer, json={"name": "v", "kind": "mock"}).status_code == 403
+    assert client.delete("/api/runners/1", headers=viewer).status_code == 403
+    assert client.post("/api/runners/1/check", headers=viewer).status_code == 403
+
+    # A runner owned by someone else is invisible / untouchable even for an admin.
+    admin_r = client.post("/api/runners", headers=admin, json={"name": "a", "kind": "mock"}).json()
+    assert client.delete(f"/api/runners/{admin_r['id']}", headers=operator).status_code == 404
+    assert client.post(f"/api/runners/{admin_r['id']}/check", headers=operator).status_code == 404
+    op_r = client.post("/api/runners", headers=operator, json={"name": "o", "kind": "mock"}).json()
+    assert client.patch(f"/api/runners/{op_r['id']}", headers=admin, json={"name": "hijack"}).status_code == 404
+    assert client.post(f"/api/runners/{op_r['id']}/check", headers=admin).status_code == 404
     assert client.get("/api/runners").status_code == 401
 
 
@@ -34,12 +49,25 @@ def test_ssh_key_is_encrypted_and_never_returned(client, admin):
         assert "PRIVATE KEY" not in db.query(Runner).one().ssh_key_enc
 
 
-def test_non_admins_do_not_see_connection_details(client, admin, operator):
-    client.post("/api/runners", headers=admin, json=ssh_body())
-    as_admin = client.get("/api/runners", headers=admin).json()[0]
-    as_operator = client.get("/api/runners", headers=operator).json()[0]
-    assert as_admin["ssh_host"] == "10.0.0.5" and as_admin["ssh_user"] == "root"
-    assert as_operator["ssh_host"] is None and as_operator["ssh_user"] is None and as_operator["has_ssh_key"] is False
+def test_foreign_runners_are_status_only_and_invisible_to_operators(client, admin, operator):
+    client.post("/api/runners", headers=admin, json=ssh_body(name="admin-box"))
+    # Operator does not see the admin's runner at all.
+    assert client.get("/api/runners", headers=operator).json() == []
+    # The admin sees the operator's runner only as status: no connection details, secrets or controls.
+    client.post("/api/runners", headers=operator, json=ssh_body(name="op-box", ssh_host="10.0.0.6"))
+    rows = client.get("/api/runners", headers=admin).json()
+    own = next(r for r in rows if r["name"] == "admin-box")
+    foreign = next(r for r in rows if r["name"] == "op-box")
+    assert own["is_own"] is True and own["ssh_host"] == "10.0.0.5" and own["ssh_user"] == "root"
+    assert foreign["is_own"] is False and foreign["owner_email"]
+    assert foreign["ssh_host"] is None and foreign["ssh_user"] is None and foreign["ssh_port"] is None
+    assert foreign["has_ssh_key"] is False and foreign["has_ssh_password"] is False
+    assert foreign["ssh_host_key_fingerprint"] is None and foreign["ssh_host_key_pending_fingerprint"] is None
+    assert foreign["max_scans_per_user"] is None and foreign["max_targets"] is None
+    assert foreign["has_provision_log"] is False
+    # And the admin's own list still includes the full owned object.
+    op_rows = client.get("/api/runners", headers=operator).json()
+    assert [r["name"] for r in op_rows] == ["op-box"] and op_rows[0]["ssh_host"] == "10.0.0.6"
 
 
 def test_ssh_fields_are_dropped_for_non_ssh_kinds(client, admin):

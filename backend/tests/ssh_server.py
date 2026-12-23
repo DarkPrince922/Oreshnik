@@ -31,7 +31,7 @@ esac
 SYSTEM_TOOLS = (
     "sh", "cat", "id", "df", "awk", "sleep", "mkdir", "rm", "touch", "head", "tr", "fold", "base64", "chmod", "env", "printenv",
     "setsid", "timeout", "python3", "ln", "mkfifo", "sed", "grep", "dirname", "basename", "wc", "sort", "ls", "cut", "date",
-    "uname", "xargs", "tee", "mv", "cp", "kill", "ps", "readlink", "true", "false", "test", "expr",
+    "uname", "xargs", "tee", "mv", "cp", "kill", "ps", "readlink", "true", "false", "test", "expr", "seq", "tail", "nohup",
 )
 
 
@@ -52,6 +52,9 @@ class FakeHost:
         self.attempts = 0     # every public-key authentication attempt, successful or not
         self.password_attempts = 0
         self.password_logins = 0
+        # direct-tcpip: remote port -> actual local port in this test process (e.g. agentd)
+        self.tcp_forwards: dict[int, int] = {}
+        self.tcp_requests: list[tuple[str, int, str, int]] = []
         self._loop: _LoopThread | None = None
         self._server: asyncssh.SSHAcceptor | None = None
         self.port = 0
@@ -98,6 +101,20 @@ class FakeHost:
         path = self.home / "docker-calls.log"
         return path.read_text().splitlines() if path.exists() else []
 
+    def forward_port(self, remote_port: int, local_port: int) -> None:
+        """Accept direct-tcpip to `remote_port` on this host and connect it to `local_port` in the test process."""
+        self.tcp_forwards[remote_port] = local_port
+
+    def mark_agentd_running(self, *, running: bool = True) -> None:
+        """Make the fake `curl` used by agent_runner.ensure_started see agentd as up/down."""
+        curl = self.sysbin / "curl"
+        if running:
+            curl.write_text('#!/bin/sh\n# fake curl: 127.0.0.1:8100/health of the fake host\n[ -f "$HOME/agentd-running" ]\n')
+            curl.chmod(0o755)
+            (self.home / "agentd-running").touch()
+        else:
+            (self.home / "agentd-running").unlink(missing_ok=True)
+
     # -- lifecycle
     def _server_class(self):
         host = self
@@ -126,6 +143,43 @@ class FakeHost:
                 host.attempts += 1
                 host.logins += 1 if ok else 0
                 return ok
+
+            def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
+                mapped = host.tcp_forwards.get(dest_port)
+                if mapped is None:
+                    return False
+                host.tcp_requests.append((dest_host, dest_port, orig_host, orig_port))
+
+                async def handler(reader, writer):
+                    remote_reader = remote_writer = None
+                    try:
+                        remote_reader, remote_writer = await asyncio.open_connection("127.0.0.1", mapped)
+                        async def pipe(src, dst):
+                            try:
+                                while True:
+                                    data = await src.read(65536)
+                                    if not data:
+                                        break
+                                    dst.write(data)
+                                    await dst.drain()
+                                try:
+                                    dst.write_eof()
+                                except Exception:
+                                    pass
+                            except Exception:
+                                pass
+                        await asyncio.gather(pipe(reader, remote_writer), pipe(remote_reader, writer), return_exceptions=True)
+                    except Exception:
+                        pass
+                    finally:
+                        for w in (remote_writer, writer):
+                            try:
+                                if w is not None:
+                                    w.close()
+                            except Exception:
+                                pass
+
+                return handler
 
         return Server
 

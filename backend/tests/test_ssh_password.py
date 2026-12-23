@@ -123,8 +123,8 @@ def test_a_runner_can_be_created_with_a_password_alone_and_it_is_stored_encrypte
     assert row.ssh_password_enc != PW and decrypt(row.ssh_password_enc) == PW and row.ssh_key_enc is None
     everything = client.get("/api/runners", headers=admin).text + client.get("/api/runners", headers=operator).text + r.text
     assert PW not in everything
-    seen = next(x for x in client.get("/api/runners", headers=operator).json() if x["id"] == out["id"])
-    assert seen["has_ssh_password"] is False and seen["ssh_host"] is None  # operators see no connection details
+    # another user's runner is invisible to the operator (and so are its password and host)
+    assert all(x["id"] != out["id"] for x in client.get("/api/runners", headers=operator).json())
 
 
 def test_a_runner_needs_some_way_to_log_in_and_may_have_both(client, admin, pw_host):

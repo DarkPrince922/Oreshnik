@@ -219,6 +219,7 @@ def test_an_admin_cannot_continue_someone_elses_scan_in_place_but_can_fork_it(cl
     r = resume(client, admin, sid, instruction="x")
     assert r.status_code == 403 and "новый скан" in r.json()["detail"]
     assert load_scan(sid).resume_count == 0
+    make_runner(owner_id=me(client, admin), name="admin-mock")
     fork = resume(client, admin, sid, instruction="x", as_new_scan=True)
     assert fork.status_code == 201 and fork.json()["id"] != sid and fork.json()["owner_email"] == "admin@example.com"
     own = create(client, admin).json()  # an admin's own scan continues in place like anybody's
@@ -281,7 +282,7 @@ def test_a_deleted_runner_or_missing_run_data_blocks_it(client, admin, operator,
     r = resume(client, operator, sid, instruction="x")
     assert r.status_code == 409 and "нет файлов прогона" in r.json()["detail"]
     sid2 = create(client, operator).json()["id"]
-    client.delete(f"/api/runners/{mock_runner.id}", headers=admin)
+    client.delete(f"/api/runners/{mock_runner.id}", headers=operator)
     assert resume(client, operator, sid2, instruction="x").json()["detail"] == "Раннер этого скана удалён"
 
 

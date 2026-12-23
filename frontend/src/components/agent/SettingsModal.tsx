@@ -38,7 +38,8 @@ export default function SettingsModal({ open, session, onClose, onSaved }: { ope
     setWeb(session.web_search);
     setError(null);
     setListenerError(null);
-    getAgentListenerRange().then(setListenerRange, () => setListenerRange(null));
+    if (session.runner_kind === "ssh") setListenerRange(null);
+    else getAgentListenerRange().then(setListenerRange, () => setListenerRange(null));
   }, [open, session]);
 
   useEffect(() => {
@@ -143,7 +144,11 @@ export default function SettingsModal({ open, session, onClose, onSaved }: { ope
           </div>
         </div>
 
-        {listenerRange?.available && (
+        {session.runner_kind === "ssh" ? (
+          <Field label="Листенер" hint="Проброс входящих портов работает только для локального контейнера агента и недоступен на удалённом раннере.">
+            <p className="text-xs text-slate-500">Недоступен для «Кода» на удалённом раннере.</p>
+          </Field>
+        ) : listenerRange?.available && (
           <Field
             label="Листенер"
             hint={`Контейнер агента сам не доступен снаружи: это проксирует порт панели на такой же порт внутри контейнера, пока агент сам его слушает (например, командой nc -lp <порт>). Диапазон: ${listenerRange.min}–${listenerRange.max}. Закрывается сам, если долго нет данных. Занятый порт закреплён за сессией до закрытия.`}

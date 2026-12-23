@@ -89,11 +89,12 @@ def test_a_runner_without_a_number_follows_the_panel_default(client, operator, q
     assert scan_on(client, operator, runner).status_code == 201  # the change applies at once, no runner was edited
 
 
-def test_another_accounts_scans_do_not_use_up_my_places(client, admin, operator, queued_only):
+def test_the_account_limit_is_per_account_and_a_foreign_runner_cannot_be_used(client, admin, operator, queued_only):
     runner = make_runner()
     set_limits(runner.id, max_scans_per_user=1)
     assert scan_on(client, admin, runner).status_code == 201
-    assert scan_on(client, operator, runner).status_code == 201
+    assert scan_on(client, admin, runner).status_code == 429
+    assert scan_on(client, operator, runner).status_code == 404  # somebody else's runner is not yours to use
 
 
 def test_finished_scans_free_the_place(client, operator, queued_only):
@@ -107,33 +108,34 @@ def test_finished_scans_free_the_place(client, operator, queued_only):
 
 # ── distinct targets at once, per runner ─────────────────────────────────
 
-def test_targets_are_counted_across_accounts_and_refusals_name_nobody_elses_targets(client, admin, operator, queued_only):
+def test_targets_are_counted_and_refusals_name_nobody_elses_targets(client, admin, operator, queued_only):
     runner = make_runner()
     set_limits(runner.id, max_targets=2)
     assert scan_on(client, admin, runner, "https://secret-one.example.org").status_code == 201
     assert scan_on(client, admin, runner, "https://secret-two.example.org").status_code == 201
-    refused = scan_on(client, operator, runner, "https://mine.example.com")
+    refused = scan_on(client, admin, runner, "https://mine.example.com")
     assert refused.status_code == 429
     detail = refused.json()["detail"]
     assert "Лимит целей" in detail and "2" in detail
     assert "secret-one" not in detail and "secret-two" not in detail  # counts, never somebody's targets
+    assert scan_on(client, operator, runner, "https://mine.example.com").status_code == 404  # another owner's runner is closed
 
 
 def test_a_target_already_being_scanned_does_not_take_another_place(client, admin, operator, queued_only):
     runner = make_runner()
     set_limits(runner.id, max_targets=1)
     assert scan_on(client, admin, runner, "https://app.example.com").status_code == 201
-    assert scan_on(client, operator, runner, "app.example.com:8443/other").status_code == 201  # same host
-    assert scan_on(client, operator, runner, "https://elsewhere.example.com").status_code == 429
+    assert scan_on(client, admin, runner, "app.example.com:8443/other").status_code == 201  # same host
+    assert scan_on(client, admin, runner, "https://elsewhere.example.com").status_code == 429
 
 
 def test_places_come_back_when_the_scans_end(client, admin, operator, queued_only):
     runner = make_runner()
     set_limits(runner.id, max_targets=1)
     first = scan_on(client, admin, runner, "https://one.example.com").json()["id"]
-    assert scan_on(client, operator, runner, "https://two.example.com").status_code == 429
+    assert scan_on(client, admin, runner, "https://two.example.com").status_code == 429
     client.post(f"/api/scans/{first}/cancel", headers=admin)
-    assert scan_on(client, operator, runner, "https://two.example.com").status_code == 201
+    assert scan_on(client, admin, runner, "https://two.example.com").status_code == 201
 
 
 def test_one_scan_with_more_targets_than_the_runner_can_ever_hold_is_refused_for_good(client, operator, queued_only):
@@ -162,10 +164,10 @@ def test_no_limit_means_no_limit(client, operator, queued_only, monkeypatch):
 # ── the same rules where a scan comes back to the queue ──────────────────
 
 def test_continuing_a_scan_needs_room_on_the_runner_too(client, admin, operator, queued_only):
-    runner = make_runner()
+    runner = make_runner(owner_id=me(client, operator), name="op-runner")
     set_limits(runner.id, max_targets=1)
     parent = finished(client, operator, runner)  # https://example.com
-    make_scan(me(client, admin), runner.id, targets=["https://busy.example.org"])  # somebody else is using the only place
+    make_scan(me(client, operator), runner.id, targets=["https://busy.example.org"])  # the only place is taken
     for as_new in (False, True):
         r = resume(client, operator, parent["id"], instruction="more", as_new_scan=as_new)
         assert r.status_code == 429 and "Лимит целей" in r.json()["detail"]
@@ -255,16 +257,16 @@ def test_simultaneous_requests_cannot_exceed_the_target_limit(client, operator, 
 
 # ── setting the limits ───────────────────────────────────────────────────
 
-def test_limits_are_set_when_the_runner_is_created_and_shown_to_everybody(client, admin, operator):
+def test_limits_are_set_when_the_runner_is_created_and_shown_to_its_owner(client, admin, operator):
     r = client.post("/api/runners", headers=admin, json={
         "name": "box", "kind": "ssh", "ssh_host": "10.0.0.5", "ssh_user": "root", "ssh_password": "pw",
         "max_targets": 3, "max_scans_per_user": 2,
     })
     assert r.status_code == 201
     assert (r.json()["max_targets"], r.json()["max_scans_per_user"], r.json()["effective_max_scans_per_user"]) == (3, 2, 2)
-    seen = next(x for x in client.get("/api/runners", headers=operator).json() if x["name"] == "box")
-    assert seen["max_targets"] == 3 and seen["effective_max_scans_per_user"] == 2
-    assert seen["ssh_host"] is None  # the limits are public, the connection details are not
+    assert r.json()["ssh_host"] == "10.0.0.5"
+    # Another owner does not see the runner, its limits or its connection details at all.
+    assert all(x["name"] != "box" for x in client.get("/api/runners", headers=operator).json())
 
 
 def test_a_runner_created_without_limits_uses_the_defaults(client, admin, monkeypatch):
@@ -298,5 +300,9 @@ def test_updating_limits_sets_clears_and_leaves_alone(client, admin):
     assert r["max_scans_per_user"] is None and r["effective_max_scans_per_user"] == settings.max_active_scans_per_user
 
 
-def test_only_an_administrator_sets_limits(client, operator):
-    assert client.post("/api/runners", headers=operator, json={"name": "x", "kind": "local", "max_targets": 1}).status_code == 403
+def test_owners_set_limits_on_their_own_runner_and_others_cannot(client, admin, operator, viewer):
+    created = client.post("/api/runners", headers=operator, json={"name": "x", "kind": "local", "max_targets": 1})
+    assert created.status_code == 201 and created.json()["max_targets"] == 1
+    rid = created.json()["id"]
+    assert client.patch(f"/api/runners/{rid}", headers=admin, json={"max_targets": 5}).status_code == 404
+    assert client.post("/api/runners", headers=viewer, json={"name": "v", "kind": "local", "max_targets": 1}).status_code == 403

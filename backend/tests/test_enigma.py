@@ -207,7 +207,7 @@ def test_hosts_list_local_always_and_only_ready_ssh_runners(client, agent_user, 
     listed = client.get("/api/enigma/hosts", headers=headers).json()
     assert [h["kind"] for h in listed] == ["local"]
 
-    runner = make_ssh_runner(fake_host, name="runner-1", trusted=True)
+    runner = make_ssh_runner(fake_host, name="runner-1", trusted=True, owner_id=user.id)
     with SessionLocal() as db:
         row = db.get(type(runner), runner.id)
         row.status = RunnerStatus.online
@@ -215,9 +215,11 @@ def test_hosts_list_local_always_and_only_ready_ssh_runners(client, agent_user, 
         db.commit()
     listed = client.get("/api/enigma/hosts", headers=headers).json()
     assert [(h["kind"], h["name"], h["available"]) for h in listed] == [("local", "Локальный сервер панели", True), ("ssh", "runner-1", True)]
-    # The public runner listing exposes whether EnIGMA is installed.
-    runners = client.get("/api/runners", headers=admin_headers).json()
-    assert runners[0]["enigma_installed"] is True
+    # The owner's runner listing exposes whether EnIGMA is installed; another user only sees status if admin.
+    own = client.get("/api/runners", headers=headers).json()
+    assert own[0]["enigma_installed"] is True
+    foreign = client.get("/api/runners", headers=admin_headers).json()
+    assert foreign[0]["is_own"] is False and foreign[0]["enigma_installed"] is False
 
 
 def test_claude_profile_is_rejected_and_custom_gateway_is_accepted(client, agent_user):
@@ -235,11 +237,11 @@ def test_claude_profile_is_rejected_and_custom_gateway_is_accepted(client, agent
 def test_unprovisioned_or_non_ssh_runner_cannot_be_chosen(client, agent_user, fake_host):
     user, headers, _ = agent_user
     profile = openai_profile(user.id)
-    runner = make_ssh_runner(fake_host, name="r", trusted=True)
+    runner = make_ssh_runner(fake_host, name="r", trusted=True, owner_id=user.id)
     r = client.post("/api/enigma/sessions", json=session_body(profile.id, runner_id=runner.id), headers=headers)
     assert r.status_code == 409 and "Раннеры" in r.json()["detail"]
     r = client.post("/api/enigma/sessions", json=session_body(profile.id, runner_id=999), headers=headers)
-    assert r.status_code == 422
+    assert r.status_code == 404
 
 
 def test_attachments_are_bounded_and_contents_never_come_back(client, agent_user):
@@ -263,7 +265,7 @@ def test_attachments_are_bounded_and_contents_never_come_back(client, agent_user
 # ── from a scan ────────────────────────────────────────────────────────────
 
 def scan_with_report(user_id: int, *, report: str | None = "# Отчёт\nНайдена SQL-инъекция", finding: bool = True):
-    runner = make_runner(name=f"scan-runner-{uuid.uuid4().hex[:8]}")
+    runner = make_runner(name=f"scan-runner-{uuid.uuid4().hex[:8]}", owner_id=user_id)
     scan = make_scan(user_id, runner.id, status=ScanStatus.succeeded, targets=["https://shop.example"], instruction="только оплата")
     run = scan_dir(scan.id) / "strix_runs" / "r1"
     run.mkdir(parents=True)
@@ -321,7 +323,7 @@ def test_from_scan_visibility_profiles_and_runner_checks(client, agent_user, fak
     # Profile and runner validation is the same as for a hand-made session.
     assert client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": make_profile(user.id).id}, headers=headers).status_code == 422
     assert client.post("/api/enigma/from-scan/9999", json={"llm_profile_id": profile.id}, headers=headers).status_code == 404
-    runner = make_ssh_runner(fake_host, name="r", trusted=True)
+    runner = make_ssh_runner(fake_host, name="r", trusted=True, owner_id=user.id)
     assert client.post(f"/api/enigma/from-scan/{scan.id}", json={"llm_profile_id": profile.id, "runner_id": runner.id}, headers=headers).status_code == 409
 
 
@@ -545,17 +547,22 @@ def test_per_runner_limit_and_stale_session_reaper(client, agent_user, fake_host
     monkeypatch.setattr(settings, "enigma_max_active_per_user", 10)
     monkeypatch.setattr(settings, "enigma_max_active_per_runner", 1)
     profile = openai_profile(user.id)
-    runner = make_ssh_runner(fake_host, name="r1", trusted=True)
+    runner = make_ssh_runner(fake_host, name="r1", trusted=True, owner_id=user.id)
     with SessionLocal() as db:
         row = db.get(type(runner), runner.id)
         row.status = RunnerStatus.online
         row.enigma_installed = True
         db.commit()
 
+    # Another user cannot use this runner at all.
     other, other_headers = op_user(client, "runner-other@example.com")
     _grant_agent(client, admin_headers, other.id)
     other_profile = openai_profile(other.id, name="op")
-    busy = client.post("/api/enigma/sessions", json=session_body(other_profile.id, runner_id=runner.id), headers=other_headers).json()
+    assert client.post(
+        "/api/enigma/sessions", json=session_body(other_profile.id, runner_id=runner.id), headers=other_headers
+    ).status_code == 404
+    # Two sessions of the owner on one runner cannot run at once.
+    busy = client.post("/api/enigma/sessions", json=session_body(profile.id, runner_id=runner.id), headers=headers).json()
     _mark_running(busy["id"], runner_id=runner.id)
 
     mine = client.post("/api/enigma/sessions", json=session_body(profile.id, runner_id=runner.id), headers=headers).json()

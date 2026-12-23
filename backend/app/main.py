@@ -11,7 +11,7 @@ from app.bootstrap import run_bootstrap
 from app.core.config import settings
 from app.core import runtime_settings
 from app.core.db import SessionLocal
-from app.services import agent_listener, vast as vast_service
+from app.services import agent_listener, agent_tunnel, vast as vast_service
 
 log = logging.getLogger("oreshnik")
 
@@ -52,6 +52,7 @@ async def lifespan(_: FastAPI):
         sweep.cancel()
         provisioning.cancel()
         await agent_listener.close_all()  # nothing is left listening on the host past this process's life
+        agent_tunnel.close_all()
 
 
 app = FastAPI(

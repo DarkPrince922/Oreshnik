@@ -13,7 +13,7 @@ from app.models.runner import Runner, RunnerStatus
 from app.services.ssh import SshConnection, SshError, SshErrorKind, SshTarget, fetch_host_key, fingerprint
 
 # Non-interactive SSH sessions do not read the profile, so tools installed for the user (uv tool, pipx) would not be found.
-REMOTE_PATH = 'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"'
+REMOTE_PATH = 'export PATH="$HOME/.local/oreshnik-node/bin:$HOME/.local/bin:/usr/local/bin:$PATH"'
 
 PROBE_SCRIPT = (
     REMOTE_PATH
@@ -38,6 +38,11 @@ echo "uv=$(command -v uv 2>/dev/null)"
 if [ "$(id -u)" = 0 ] || sudo -n true >/dev/null 2>&1; then echo can_root=1; else echo can_root=0; fi
 echo "free_mb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print int($4/1024)}')"
 echo "enigma=$(command -v oreshnik-enigma 2>/dev/null)"
+echo "node=$(command -v node 2>/dev/null)"
+echo "node_version=$(node --version 2>/dev/null)"
+echo "codex=$(command -v codex 2>/dev/null)"
+if command -v codex >/dev/null 2>&1; then echo "codex_version=$(timeout 20 codex --version 2>&1 | head -n1)"; fi
+if [ -x "$HOME/oreshnik/agent/venv/bin/uvicorn" ] && [ -f "$HOME/oreshnik/agent/app/main.py" ] && [ -f "$HOME/oreshnik/agent/env" ]; then echo agentd=1; else echo agentd=0; fi
 """
 )
 
@@ -60,6 +65,11 @@ class RemoteState:
     curl: bool = False
     uv: bool = False
     enigma: bool = False
+    node_path: str = ""
+    node_version: str = ""
+    codex_path: str = ""
+    codex_version: str = ""
+    agentd: bool = False
     can_root: bool = False
     free_mb: int | None = None
     raw: dict[str, str] = field(default_factory=dict)
@@ -67,6 +77,10 @@ class RemoteState:
     @property
     def apt_based(self) -> bool:
         return self.os_id in ("ubuntu", "debian")
+
+    @property
+    def agent_ready(self) -> bool:
+        return bool(self.node_version and self.codex_path and self.agentd)
 
     def missing(self) -> list[str]:
         """What is needed to run scans but not there (or not usable)."""
@@ -112,6 +126,11 @@ def parse_probe(output: str) -> RemoteState:
     state.curl = bool(values.get("curl"))
     state.uv = bool(values.get("uv"))
     state.enigma = bool(values.get("enigma"))
+    state.node_path = values.get("node", "")
+    state.node_version = values.get("node_version", "")
+    state.codex_path = values.get("codex", "")
+    state.codex_version = values.get("codex_version", "")
+    state.agentd = values.get("agentd") == "1"
     state.can_root = values.get("can_root") == "1"
     state.free_mb = int(values["free_mb"]) if values.get("free_mb", "").isdigit() else None
     return state
@@ -166,6 +185,8 @@ def describe_state(state: RemoteState) -> tuple[RunnerStatus, str]:
     bits = [f"Strix {version.group(0)}" if version else "Strix", "Docker"]
     if state.enigma:
         bits.append("EnIGMA")
+    if state.agent_ready:
+        bits.append("Код")
     note = ""
     if state.free_mb is not None and state.free_mb < MIN_FREE_MB:
         note = f" · мало места: {state.free_mb} МБ свободно"
