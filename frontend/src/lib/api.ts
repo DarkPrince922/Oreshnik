@@ -343,6 +343,8 @@ export async function downloadExport(id: number, fmt: ExportFormat): Promise<voi
 // ── Agent activity ───────────────────────────────────────────────────────
 
 export interface AgentInfo {
+  model?: string | null;
+  effort?: number | null;
   id: string;
   name: string;
   parent_id: string | null;

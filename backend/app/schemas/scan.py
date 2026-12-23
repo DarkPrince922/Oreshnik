@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.models.scan import ScanMode, ScanStatus
 
@@ -122,6 +122,8 @@ class ReportOut(BaseModel):
 
 
 class AgentInfo(BaseModel):
+    model: str | None = None
+    effort: int | None = None
     id: str
     name: str
     parent_id: str | None
@@ -150,3 +152,7 @@ class ActivityPage(BaseModel):
     next_cursor: int  # byte offset to pass as `cursor` on the next call
     agents: list[AgentInfo]
     finished: bool
+
+
+class ScanApprovalDecision(BaseModel):
+    approved: StrictBool

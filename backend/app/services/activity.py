@@ -259,17 +259,22 @@ def read_roster(path: Path) -> list[dict[str, Any]]:
     if not isinstance(data, dict) or not isinstance(data.get("statuses"), dict):
         return []
     names, parents, errors = (data.get(k) if isinstance(data.get(k), dict) else {} for k in ("names", "parent_of", "errors"))
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
     roster = []
     for agent_id, status in data["statuses"].items():
         if not isinstance(agent_id, str):
             continue
+        meta = metadata.get(agent_id)
+        meta = meta if isinstance(meta, dict) else {}
         parent = parents.get(agent_id)
         error = errors.get(agent_id)
         roster.append({
             "id": agent_id[:200],
             "name": clip(str(names.get(agent_id) or agent_id), 120)[0],
             "parent_id": parent if isinstance(parent, str) else None,
-            "status": str(status).lower()[:30],
+            "status": "provider_paused" if data.get("pause_reason") and str(status) in ("running", "waiting", "budget_paused") else str(status).lower()[:30],
+            "model": clip(meta["model"], 200)[0] if isinstance(meta.get("model"), str) else None,
+            "effort": meta["effort"] if type(meta.get("effort")) is int else None,
             "error": clip(str(error), 500)[0] if error else None,
         })
     roster.sort(key=lambda a: (a["parent_id"] is not None, a["name"].lower()))

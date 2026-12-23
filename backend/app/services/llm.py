@@ -109,6 +109,11 @@ def build_strix_env(profile: LLMProfile, model: str | None = None) -> dict[str, 
         "STRIX_LLM": strix_model_id(profile.provider, model or profile.model),
         "LLM_API_KEY": decrypt(profile.api_key_enc),
     }
+    from app.core.config import settings
+
+    effort_models = [name.strip() for name in settings.strix_effort_llms.split(",") if name.strip()]
+    if effort_models:
+        env["STRIX_EFFORT_LLMS"] = json.dumps([strix_model_id(profile.provider, name) for name in effort_models])
     if profile.base_url:
         env["LLM_API_BASE"] = profile.base_url
     api_type = strix_api_type(profile)

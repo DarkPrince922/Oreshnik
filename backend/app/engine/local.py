@@ -52,6 +52,8 @@ def strix_argv(spec: ScanSpec, strix_bin: str) -> list[str]:
     """The Strix command line for a scan (shared by the local and the SSH runner, so both always agree)."""
     # `--opt=value` form: a value starting with "-" can never be parsed as an option.
     argv = [strix_bin, "-n", "-m", spec.scan_mode]
+    if settings.strix_skills:
+        argv.append(f"--skills={settings.strix_skills}")
     if spec.resume_run:
         # Strix refuses --resume together with --target: the targets come from the run being continued.
         argv.append(f"--resume={spec.resume_run}")
@@ -134,6 +136,9 @@ class LocalRunner:
         argv = self.build_argv(spec)
         on_line(f"$ {' '.join(argv)}")
         try:
+            from app.engine.bridge_transport import bridge_enabled, local_bridge_argv
+            if bridge_enabled():
+                argv = local_bridge_argv(argv, spec.work_dir)
             proc = subprocess.Popen(
                 argv,
                 cwd=spec.work_dir,

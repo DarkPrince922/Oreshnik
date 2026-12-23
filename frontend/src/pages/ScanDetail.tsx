@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
+import ScanApprovals from "../components/ScanApprovals";
 import AgentsPanel from "../components/AgentsPanel";
 import BudgetBar from "../components/BudgetBar";
 import AnalyzeModal from "../components/agent/AnalyzeModal";
@@ -326,6 +327,7 @@ function ScanDetailView({ scanId }: { scanId: number }) {
       </Card>
 
       <ErrorNote message={error} />
+      {canSeeAgents && <ScanApprovals scanId={scanId} active={active} />}
       {canSeeAgents && <AnalyzeModal open={analyzeOpen} scanId={scan.id} onClose={() => setAnalyzeOpen(false)} />}
       {contKind && <ContinueModal scan={scan} kind={contKind} open={continueOpen} onClose={() => setContinueOpen(false)} onContinued={onContinued} />}
 

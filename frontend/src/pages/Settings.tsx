@@ -53,7 +53,7 @@ function Row({
             <select value={String(shown)} disabled={reset} onChange={(e) => onChange(e.target.value)} className={clsx(inputClass, error ? "border-signal-bad/60" : "border-white/10")}>
               {item.choices.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {item.key === "strix_action_approval_mode" ? ({ auto: "автоматически", ask: "ручные подтверждения" }[c] ?? c) : c}
                 </option>
               ))}
             </select>
