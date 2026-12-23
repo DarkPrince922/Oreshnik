@@ -1,4 +1,6 @@
-"""Single-process, session-owned TCP listeners. Only the trusted panel interface may bind."""
+"""Single-process, session-owned TCP listeners: the host-published port range (Compose) is proxied, on request, to the same
+port inside the owner's agent container. The backend binds only the `listener-private` alias on the default Compose network,
+so listening sockets are reachable from outside through the published ports but never from per-user agent bridges."""
 import asyncio
 import logging
 import re

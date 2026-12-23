@@ -146,7 +146,7 @@ export default function SettingsModal({ open, session, onClose, onSaved }: { ope
         {listenerRange?.available && (
           <Field
             label="Листенер"
-            hint={`Порты ${listenerRange.min}–${listenerRange.max} доступны только локально на сервере панели. Занятый порт закреплён за сессией до закрытия. При закрытии соединения прерываются.`}
+            hint={`Контейнер агента сам не доступен снаружи: это проксирует порт панели на такой же порт внутри контейнера, пока агент сам его слушает (например, командой nc -lp <порт>). Диапазон: ${listenerRange.min}–${listenerRange.max}. Закрывается сам, если долго нет данных. Занятый порт закреплён за сессией до закрытия.`}
           >
             {session.listener_port ? (
               <div className="flex items-center gap-2">
