@@ -43,12 +43,12 @@ log = logging.getLogger("oreshnik.agent_api")
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 NEW_TITLE = "Новая сессия"
-PROXIED_STATUSES = {400, 404, 409, 413, 422, 502, 503, 504}
+PROXIED_STATUSES = {400, 403, 404, 409, 413, 422, 502, 503, 504}
 
 
 def _out(db: Session, session: AgentSession) -> AgentSessionOut:
     profile = db.get(LLMProfile, session.llm_profile_id) if session.llm_profile_id else None
-    listener = agent_listener.status_for(session.key)
+    listener = agent_listener.status_for(session.user_id, session.id, session.key)
     persona = db.get(Persona, session.persona_id) if session.persona_id else None
     return AgentSessionOut(
         id=session.id, title=session.title, llm_profile_id=session.llm_profile_id,
@@ -221,7 +221,7 @@ async def delete_session(session_id: int, user: User = Depends(require_operator)
     db.delete(session)
     db.commit()
     await run_in_threadpool(agent_service.forget_session, user.id, key)  # best effort: its working directory in the agent container
-    await agent_listener.close_for_session(key)
+    await agent_listener.close_for_session(user.id, session_id, key)
 
 
 @router.get("/sessions/{session_id}/events", response_model=list[AgentEventOut])
@@ -412,13 +412,12 @@ def _listener_out(listener: agent_listener.Listener | None) -> AgentListenerOut:
 @router.get("/sessions/{session_id}/listener", response_model=AgentListenerOut)
 def get_listener(session_id: int, user: User = Depends(require_operator), db: Session = Depends(get_db)) -> AgentListenerOut:
     session = _own_or_404(db, user, session_id)
-    return _listener_out(agent_listener.status_for(session.key))
+    return _listener_out(agent_listener.status_for(session.user_id, session.id, session.key))
 
 
 @router.post("/sessions/{session_id}/listener", response_model=AgentListenerOut)
 async def open_listener(session_id: int, body: AgentListenerOpen, user: User = Depends(require_operator), db: Session = Depends(get_db)) -> AgentListenerOut:
-    """Start proxying `body.port` on the panel's host to the same port inside this session's agent container. The agent
-    must bind that port itself (e.g. with a shell command) for anything to come through; this call only opens the pipe."""
+    """Allow only the authenticated session to manage its local port."""
     session = _own_or_404(db, user, session_id)
     _require_enabled()
     try:
@@ -431,7 +430,7 @@ async def open_listener(session_id: int, body: AgentListenerOpen, user: User = D
 @router.delete("/sessions/{session_id}/listener", status_code=status.HTTP_204_NO_CONTENT)
 async def close_listener(session_id: int, user: User = Depends(require_operator), db: Session = Depends(get_db)) -> None:
     session = _own_or_404(db, user, session_id)
-    await agent_listener.close_for_session(session.key)
+    await agent_listener.close_for_session(user.id, session.id, session.key)
 
 
 # ── the agent opens its own listener (no user click) ─────────────────────────────────────────────────────────────────
@@ -439,7 +438,7 @@ async def close_listener(session_id: int, user: User = Depends(require_operator)
 # session-scoped token the panel put in the turn's environment. Gated by AGENT_LISTENER_SELF; still bounded to the one session
 # and the configured port range, so even on, a session can only open a port in that range for itself.
 
-def _listener_claims(request: Request) -> dict:
+def _listener_claims(request: Request, db: Session = Depends(get_db)) -> dict:
     auth = request.headers.get("authorization", "")
     if not auth.lower().startswith("bearer "):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Нет токена листенера")
@@ -449,12 +448,22 @@ def _listener_claims(request: Request) -> dict:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный токен листенера")
     if not settings.agent_listener_self:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Самозапрос листенера выключен (AGENT_LISTENER_SELF)")
+    uid, sid, key = claims.get("uid"), claims.get("sid"), claims.get("skey")
+    if type(uid) is not int or type(sid) is not int or not isinstance(key, str):
+        raise HTTPException(401, "Неверный токен листенера")
+    allowed = db.scalar(
+        select(AgentSession.id).join(User, User.id == AgentSession.user_id).where(
+            AgentSession.id == sid, AgentSession.key == key, AgentSession.user_id == uid,
+            User.is_active.is_(True), User.role.in_((Role.admin, Role.operator)),
+        )
+    )
+    if allowed is None:
+        raise HTTPException(403, "Доступ к сессии отозван")
     return claims
 
 
 @router.post("/internal/listener", response_model=AgentListenerOut)
-async def open_listener_self(body: AgentListenerOpen, request: Request) -> AgentListenerOut:
-    claims = _listener_claims(request)
+async def open_listener_self(body: AgentListenerOpen, claims: dict = Depends(_listener_claims)) -> AgentListenerOut:
     _require_enabled()
     try:
         listener = await agent_listener.open_listener(
@@ -466,9 +475,13 @@ async def open_listener_self(body: AgentListenerOpen, request: Request) -> Agent
 
 
 @router.delete("/internal/listener", status_code=status.HTTP_204_NO_CONTENT)
-async def close_listener_self(body: AgentListenerOpen, request: Request) -> None:
-    claims = _listener_claims(request)
-    await agent_listener.close_listener(body.port, session_key=claims["skey"])
+async def close_listener_self(body: AgentListenerOpen, claims: dict = Depends(_listener_claims)) -> None:
+    try:
+        await agent_listener.close_listener(
+            body.port, user_id=claims["uid"], session_id=claims["sid"], session_key=claims["skey"],
+        )
+    except AgentError as exc:
+        raise _agent_http_error(exc)
 
 
 # ── the session's files ───────────────────────────────────────────────────────────────────────

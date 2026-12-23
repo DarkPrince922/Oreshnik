@@ -53,6 +53,21 @@ def peers():
             yield service, cid
 
 
+def check_network(container, network, trusted):
+    if network and (network["Driver"] != "bridge" or network["Scope"] != "local"):
+        raise RuntimeError("Unexpected network driver or scope")
+    permitted = set(trusted)
+    if container:
+        permitted.add(container["Id"])
+        host = container["HostConfig"]
+        attached = set(container["NetworkSettings"]["Networks"])
+        if (attached != {container["HostConfig"]["NetworkMode"]} or host.get("PortBindings")
+                or host.get("PublishAllPorts") or host.get("Privileged")):
+            raise RuntimeError("Unexpected agent network attachment or host ports")
+    if network and set(network.get("Containers") or {}) - permitted:
+        raise RuntimeError("Untrusted peer on private bridge")
+
+
 def provision(uid):
     if not (ROOT / ".complete").is_file():
         raise RuntimeError("Agent migration incomplete")
@@ -64,14 +79,16 @@ def provision(uid):
     net = name + "-net"
     label = f"{LABEL}={SCOPE}"
     network = inspect("network", net)
+    container = inspect("container", name)
+    trusted = {cid: service for service, cid in peers()}
+    check_network(container, network, trusted)
     if not network:
-        docker("network", "create", "--label", label, net)
+        docker("network", "create", "--driver", "bridge", "--label", label, net)
     attached = (network or {}).get("Containers") or {}
-    for service, cid in peers():
+    for cid, service in trusted.items():
         if cid not in attached:
             docker("network", "connect", "--alias", service, net, cid)
 
-    container = inspect("container", name)
     image_id = docker("image", "inspect", "--format", "{{.Id}}", IMAGE)
     env = {k: os.environ[k] for k in ALLOWED_ENV if k in os.environ}
     memory = os.getenv("AGENT_MEM_LIMIT", "2g")
@@ -97,6 +114,12 @@ def provision(uid):
     token = next(e.split("=", 1)[1] for e in container["Config"]["Env"] if e.startswith("AGENT_TOKEN="))
     if not container["State"]["Running"]:
         docker("start", container["Id"])
+    # Check the effective Docker state, including attachments made outside this manager.
+    current = inspect("container", name)
+    actual = inspect("network", net)
+    if not actual or not current or current["Id"] != container["Id"] or current["Id"] not in (actual.get("Containers") or {}):
+        raise RuntimeError("Agent is not on its private bridge")
+    check_network(current, actual, trusted)
     return {"host": name, "token": token}
 
 

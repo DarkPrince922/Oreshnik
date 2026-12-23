@@ -135,7 +135,7 @@ def test_a_session_opening_a_new_port_closes_its_old_one_first():
     async def go():
         await agent_listener.open_listener(port=33006, session_key="k1", session_id=1, user_id=1)
         await agent_listener.open_listener(port=33007, session_key="k1", session_id=1, user_id=1)
-        assert agent_listener.status_for("k1").port == 33007
+        assert agent_listener.status_for(1, 1, "k1").port == 33007
         assert 33006 not in agent_listener._listeners
     asyncio.run(go())
 
@@ -144,9 +144,9 @@ def test_closing_by_session_key_only_touches_that_sessions_port():
     async def go():
         await agent_listener.open_listener(port=33008, session_key="k1", session_id=1, user_id=1)
         await agent_listener.open_listener(port=33009, session_key="k2", session_id=2, user_id=1)
-        await agent_listener.close_for_session("k1")
-        assert agent_listener.status_for("k1") is None
-        assert agent_listener.status_for("k2") is not None
+        await agent_listener.close_for_session(1, 1, "k1")
+        assert agent_listener.status_for(1, 1, "k1") is None
+        assert agent_listener.status_for(1, 2, "k2") is not None
     asyncio.run(go())
 
 
@@ -158,7 +158,7 @@ def test_idle_sweep_closes_a_listener_nobody_used(monkeypatch):
         from datetime import datetime, timedelta, timezone
         listener.last_active = datetime.now(timezone.utc) - timedelta(seconds=31)
         await agent_listener.sweep_idle()
-        assert agent_listener.status_for("k1") is None
+        assert agent_listener.status_for(1, 1, "k1") is None
     asyncio.run(go())
 
 
@@ -238,9 +238,9 @@ def test_deleting_a_session_closes_its_listener(client):
         db.commit()
         db.refresh(session)
     client.post(f"/api/agent/sessions/{session.id}/listener", json={"port": 33001}, headers=headers)
-    assert agent_listener.status_for("sess-d") is not None
+    assert agent_listener.status_for(user.id, session.id, "sess-d") is not None
     client.delete(f"/api/agent/sessions/{session.id}", headers=headers)
-    assert agent_listener.status_for("sess-d") is None
+    assert agent_listener.status_for(user.id, session.id, "sess-d") is None
 
 
 def test_the_agent_opens_its_own_listener_with_a_session_token(client, monkeypatch):
@@ -271,3 +271,77 @@ def test_the_agent_opens_its_own_listener_with_a_session_token(client, monkeypat
 
     monkeypatch.setattr(settings, "agent_listener_self", False)
     assert client.post("/api/agent/internal/listener", json={"port": 33003}, headers=auth).status_code == 403  # feature off
+
+
+def test_reused_key_does_not_confer_ownership_and_stale_accept_is_rejected():
+    async def go():
+        old = await agent_listener.open_listener(port=33006, user_id=1, session_id=1, session_key="same")
+        assert agent_listener.status_for(2, 1, "same") is None
+        with pytest.raises(AgentError) as denied:
+            await agent_listener.open_listener(port=33006, user_id=2, session_id=1, session_key="same")
+        assert denied.value.status == 403
+        with pytest.raises(AgentError):
+            await agent_listener.close_listener(33006, user_id=2, session_id=1, session_key="same")
+        await agent_listener.close_for_session(1, 2, "same")
+        assert agent_listener.status_for(1, 1, "same") is old
+        await agent_listener.revoke_user(1)
+        await agent_listener.open_listener(port=33006, user_id=2, session_id=2, session_key="next")
+        from unittest.mock import Mock
+        writer = Mock()
+        await agent_listener._accept(old, None, writer)
+        writer.close.assert_called_once()
+        await agent_listener.close_all()
+    asyncio.run(go())
+
+
+def test_revoking_owner_disconnects_live_client():
+    async def go():
+        inside = await _echo_server(33007)
+        try:
+            await agent_listener.open_listener(port=33007, user_id=1, session_id=1, session_key="one")
+            reader, writer = await asyncio.open_connection("127.0.0.3", 33007)
+            writer.write(b"test")
+            assert await reader.readexactly(4) == b"test"
+            await agent_listener.revoke_user(1)
+            assert await asyncio.wait_for(reader.read(), timeout=2) == b""
+            writer.close()
+        finally:
+            await agent_listener.close_all()
+            inside.close()
+    asyncio.run(go())
+
+
+def test_cross_account_denial_and_invalidation(client, admin, monkeypatch):
+    from app.core.db import SessionLocal
+    from app.core.security import create_listener_token
+    from app.models.agent import AgentSession
+
+    monkeypatch.setattr(settings, "agent_listener_self", True)
+    first, a = op_user(client, "alice@example.com")
+    second, b = op_user(client, "bob@example.com")
+    with SessionLocal() as db:
+        one = AgentSession(user_id=first.id, title="a", key="one")
+        two = AgentSession(user_id=second.id, title="b", key="two")
+        db.add_all([one, two])
+        db.commit()
+        first_id, second_id = one.id, two.id
+
+    def token(sid, key, uid):
+        return {"Authorization": "Bearer " + create_listener_token(sid, key, uid, 300)}
+
+    url = "/api/agent/internal/listener"
+    path = f"/api/agent/sessions/{first_id}/listener"
+    other = f"/api/agent/sessions/{second_id}/listener"
+    data = {"port": 33008}
+    assert client.post(path, headers=a, json=data).status_code == 200
+    assert client.post(other, headers=b, json=data).status_code == 403
+    assert client.delete(path, headers=b).status_code == 404
+    assert client.request("DELETE", url, headers=token(second_id, "two", second.id), json=data).status_code == 403
+    for bad in [token(first_id, "one", second.id), token(second_id, "one", second.id)]:
+        assert client.post(url, headers=bad, json={"port": 33009}).status_code == 403
+    assert client.get(path, headers=a).json()["port"] == 33008
+    assert client.patch(f"/api/users/{first.id}", headers=admin, json={"is_active": False}).status_code == 200
+    assert agent_listener.status_for(first.id, first_id, "one") is None
+    assert client.post(url, headers=token(first_id, "one", first.id), json=data).status_code == 403
+    assert client.delete(f"/api/agent/sessions/{second_id}", headers=b).status_code == 204
+    assert client.post(url, headers=token(second_id, "two", second.id), json=data).status_code == 403

@@ -11,7 +11,7 @@
 #     server. Without this one killed process (the API, the scan worker) left the panel answering 502 until someone noticed;
 #   * the API's own port 8000 is reachable from this machine only: the browser talks to it through nginx on 5173, so there is
 #     nothing to expose — and the internet's scanners stop knocking on it ("Invalid HTTP request received" in the log).
-#     The agent's listener range stays published: it is meant to be reached from outside.
+#     Agent ports are restricted to the host loopback interface.
 services:
   postgres:
     restart: unless-stopped
@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
     ports: !override
       - "127.0.0.1:8000:8000"
-      - "4444-4450:4444-4450"
+      - "127.0.0.1:4444-4450:4444-4450"
 
   worker:
     restart: unless-stopped

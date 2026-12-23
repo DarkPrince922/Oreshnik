@@ -1,3 +1,4 @@
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -6,7 +7,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.core.db import get_db
 from app.core.security import hash_password
-from app.models.user import User
+from app.models.user import Role, User
+from app.services.agent_listener import revoke_user
 from app.schemas.user import UserCreate, UserOut, UserUpdate
 
 router = APIRouter(prefix="/api/users", tags=["users"])
@@ -65,6 +67,8 @@ def update_user(
         user.password_hash = hash_password(body.password)
     db.commit()
     db.refresh(user)
+    if not user.is_active or user.role == Role.viewer:
+        from_thread.run(revoke_user, user.id)
     return user
 
 
@@ -77,3 +81,4 @@ def delete_user(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Нельзя удалить собственный аккаунт")
     db.delete(user)
     db.commit()
+    from_thread.run(revoke_user, user_id)

@@ -1245,41 +1245,19 @@ made. This section is tools the agent runs against things *it* connects out to, 
 not covered by this suite — there is no Docker daemon in the environment this was written in — and should be sanity-checked with a real `docker compose build
 agent` before this ships.
 
-## 27. A listener for the agent: a port the panel proxies in, on request
+## 27. Local port access
 
-§20 made `agent` deliberately unreachable from anywhere but the panel: no published port, a private bridge for each account. That is right for commands the
-agent *initiates* (recon, `curl`, `git`), but it also means a capability some pentesting tasks genuinely need — catching an inbound connection,
-e.g. a reverse shell from an authorized target, or a webhook callback — had nowhere to land. This section is that one exception, made as
-narrow as the rest of the design allows it to be: **authorized testing only**, same as everywhere else in this panel.
+The panel publishes the existing TCP range on host loopback only. The backend binds
+to its `listener-private` alias on the default Compose network. That alias is absent
+from account bridges. The Docker host and services on the default bridge are trusted.
+TCP itself does not authenticate panel users. Docker versions before 28 have a known
+[localhost publication caveat](https://docs.docker.com/engine/network/port-publishing/).
 
-```
-outside world ──TCP:4444──> backend (published, host network) ──TCP:4444──> agent container (per-user bridge, no published port)
-                                    ↑ opened only by an explicit API call, for one session, one port, at a time
-```
-
-- **A fixed range, not a free-for-all.** `AGENT_LISTENER_PORTS` (`.env`, e.g. `4444-4450`) is both the range `docker-compose.yml` publishes on
-  `backend`'s own host ports *and* the range the API itself will open — the same variable, so they cannot drift apart. Empty = the feature is off
-  (`503` from every listener call); the ports stay published either way (nothing is bound to them until opened), so turning the feature off again
-  needs only the `.env` change, no rebuild.
-- **Opened per session, not per deploy.** `POST /api/agent/sessions/{id}/listener {port}` picks one port out of the range and starts an
-  `asyncio` TCP proxy in the **backend** process (`app/services/agent_listener.py`) between `0.0.0.0:<port>` (the host-published side) and
-  the owning user’s agent on that port, using the Docker DNS name returned by the manager.
-  It is a dumb byte pipe both ways; it does not look inside the connection. `DELETE` closes it; `GET` reports it (also folded into
-  `AgentSessionOut.listener_port`, shown in the session's settings in the panel). One port per session at a time — opening a second closes the first.
-- **The agent, not the panel, listens.** The proxy does not create a socket inside the container: the agent itself has to bind that port
-  (`nc -lp 4444`, a short Python server, whatever the task calls for) with an ordinary shell command, same as any other command it runs. A
-  connection to the published port before that happens is accepted and closed at once (nothing to proxy to yet) — not left hanging.
-- **Ephemeral and self-closing.** All state is an in-memory `dict` in the one `uvicorn` process (`docker-compose.yml` runs no `--workers`); it does
-  not survive a restart, which is intentional — a listener is a short-lived, explicit action, not standing infrastructure. A listener nobody has
-  sent a byte through for `AGENT_LISTENER_IDLE_SECONDS` (default 1800) closes itself (`sweep_loop`, started in `app/main.py`'s lifespan); the
-  session's own deletion also closes its listener; shutdown closes all of them.
-- **What this still does not do.** The agent container itself remains exactly as isolated as §20 describes — this adds one proxied port on the
-  *panel's* host, not a published port on `agent`. Raw sockets, SYN scans and the like remain unavailable regardless (`cap_drop: [ALL]`, §26);
-  a listener only ever receives ordinary TCP, same as any service.
-
-### Tests
-
-`tests/test_agent_listener.py` (24): `port_range()` parsing, the actual byte-for-byte TCP pipe (against a stand-in "inside" server — two
-different loopback addresses stand in for the panel's host and the container, since one address cannot bind the same port twice), the
-nothing-listening-yet case, range/conflict/idempotency rules, the idle sweep, and the HTTP surface (ownership, 404 for someone else's session,
-422 outside the range, closing on session delete).
+One backend process owns the in-memory registry. A live entry belongs to a user ID,
+session ID and session key. Both API paths enforce that identity. Session credentials
+are checked against the current database owner, active status and role. A different
+account gets 403 on a conflicting reservation. Another chat of the same account gets
+409. Closing a listener cancels its connections. A queued accept retains its original
+entry so a reused port never redirects it to a new owner. No reservation survives
+close or process restart. See `backend/tests/test_agent_listener.py` for revocation,
+cross-account and stale connection tests.
