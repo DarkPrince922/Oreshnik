@@ -22,7 +22,7 @@ def resolve(user_id: int) -> Target:
         if not settings.is_dev or httpx.URL(settings.agent_url).host != "127.0.0.1":
             raise httpx.ConnectError("Agent isolation is not configured")
         return Target(settings.agent_url, settings.agent_token)
-    with httpx.Client(transport=httpx.HTTPTransport(uds=settings.agent_manager_socket), timeout=30) as client:
+    with httpx.Client(transport=httpx.HTTPTransport(uds=settings.agent_manager_socket), timeout=150) as client:
         reply = client.post(f"http://manager/users/{user_id}")
         reply.raise_for_status()
         data = reply.json()

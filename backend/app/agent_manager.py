@@ -23,8 +23,8 @@ lock = threading.Lock()
 log = logging.getLogger("uvicorn.error")
 
 
-def docker(*args, env=None):
-    result = subprocess.run(["docker", *args], text=True, capture_output=True, timeout=25, env=env)
+def docker(*args, env=None, timeout=25):
+    result = subprocess.run(["docker", *args], text=True, capture_output=True, timeout=timeout, env=env)
     if result.returncode:
         raise RuntimeError(result.stderr[:500])
     return result.stdout.strip()
@@ -87,7 +87,9 @@ def provision(uid):
     attached = (network or {}).get("Containers") or {}
     for cid, service in trusted.items():
         if cid not in attached:
-            docker("network", "connect", "--alias", service, net, cid)
+            # Attaching a peer to a bridge with hundreds of published listener ports can take longer than
+            # the default Docker CLI budget on a small VPS; do not fail provisioning halfway through.
+            docker("network", "connect", "--alias", service, net, cid, timeout=120)
 
     image_id = docker("image", "inspect", "--format", "{{.Id}}", IMAGE)
     env = {k: os.environ[k] for k in ALLOWED_ENV if k in os.environ}
