@@ -160,7 +160,7 @@ def check_server(server_id: int, user: User = Depends(require_operator), db: Ses
 
     server = _get(db, user, server_id)
     try:
-        result = check_mcp(agent_payload(server), timeout=server.startup_timeout_sec + 60)
+        result = check_mcp(user.id, agent_payload(server), timeout=server.startup_timeout_sec + 60)
     except AgentError as exc:
         result = {"ok": False, "tools": [], "error": str(exc)}
     server.last_check = {**result, "at": datetime.now(timezone.utc).isoformat()}

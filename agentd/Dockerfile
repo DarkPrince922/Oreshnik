@@ -13,7 +13,7 @@ ARG CODEX_VERSION=0.169.0
 # (nikto is NOT in bookworm's main repo — "Unable to locate package nikto" — so it is installed from its own repository below.)
 # An admin can ADD more apt packages without touching this file — only AGENT_EXTRA_PACKAGES in .env, which goes straight into
 # the same `apt-get install` below and needs a rebuild (`docker compose build agent`) to take effect, nothing lighter: the image
-# is immutable at runtime (read-only root filesystem, cap_drop: [ALL], no root for the agent process).
+# is shared but each account gets a private writable layer and a persistent home.
 # A larger red-team toolset for the panel's «Навыки» (subfinder/httpx/dnsx/nuclei, trufflehog, gitleaks, kubectl, impacket, awscli)
 # is baked in further below, gated by AGENT_REDTEAM_TOOLS (default on).
 ARG AGENT_EXTRA_PACKAGES=""
@@ -59,7 +59,7 @@ RUN set -eux; \
 # `docker compose build agent`. All of it is BEST-EFFORT: a failed download skips that one tool with a warning and the build goes on
 # (so a yanked release never bricks `./install.sh`; the agent can still self-install it — see docs/ARCHITECTURE.md §26). Turn the whole
 # block off with AGENT_REDTEAM_TOOLS=0 in .env. NOTE: these are for AUTHORIZED testing only; the container stays a locked sandbox
-# (no root, read-only FS, cap_drop ALL), so tools that need root, apt or raw sockets (Responder, hashcat) belong on «Агент», not here.
+# (cap_drop ALL, no-new-privileges).
 ARG AGENT_REDTEAM_TOOLS=1
 # ProjectDiscovery recon chain — one static Go binary each, from the project's own release zip.
 RUN if [ "${AGENT_REDTEAM_TOOLS}" = "1" ]; then \
@@ -120,7 +120,7 @@ RUN printf '%s\n' \
 COPY oreshnik-listen /usr/local/bin/oreshnik-listen
 RUN chmod 0755 /usr/local/bin/oreshnik-listen
 
-# The volume is writable by the container (the compose service runs it as root; left owned by node for direct `docker run` use).
+# The volume is writable by the container (the manager runs it as root; left owned by node for direct `docker run` use).
 RUN mkdir -p /data/agent && chown node:node /data/agent
 USER node
 ENV AGENT_DATA_DIR=/data/agent

@@ -700,7 +700,7 @@ def reap_stale_agent_turns() -> int:
     from app.services import agent as agent_service
 
     cutoff = _utcnow() - timedelta(seconds=settings.agent_stale_seconds)
-    reaped: list[str] = []
+    reaped: list[tuple[int, str]] = []
     with SessionLocal() as db:
         stale = db.scalars(
             select(AgentSession).where(
@@ -715,10 +715,10 @@ def reap_stale_agent_turns() -> int:
             session.last_error = message
             session.cancel_requested = False
             agent_service.live_delete(db, session.id)  # what it was in the middle of writing is not going to be finished
-            reaped.append(session.key)
+            reaped.append((session.user_id, session.key))
         db.commit()
-    for key in reaped:
-        agent_service.stop_turn(key)
+    for user_id, key in reaped:
+        agent_service.stop_turn(user_id, key)
     return len(reaped)
 
 

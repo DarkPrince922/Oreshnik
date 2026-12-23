@@ -820,7 +820,7 @@ def test_the_panel_shows_why_codex_does_not_start(client, wired, tmp_path, monke
     path.write_text("#!/bin/sh\necho 'Missing optional dependency @openai/codex-linux-x64' >&2\nexit 1\n")
     path.chmod(0o755)
     monkeypatch.setattr(wired.module, "CODEX_BIN", str(path))
-    health = agent_service.agent_health()
+    health = agent_service.agent_health(1)
     assert health["ok"] is False and "не запускается" in health["detail"] and "Missing optional dependency" in health["detail"]
 
 
@@ -829,7 +829,7 @@ def test_the_panel_says_the_agent_is_fine_when_codex_starts(client, wired, tmp_p
     path.write_text("#!/bin/sh\necho codex-cli 0.169.0\n")
     path.chmod(0o755)
     monkeypatch.setattr(wired.module, "CODEX_BIN", str(path))
-    assert agent_service.agent_health() == {"ok": True, "detail": "на связи"}
+    assert agent_service.agent_health(1) == {"ok": True, "detail": "на связи"}
 
 
 # ── context and spend ────────────────────────────────────────────────────────
@@ -1156,3 +1156,27 @@ def test_switch_rejects_busy_session_and_foreign_profile_and_keeps_missing_threa
     after = wait_idle(session_id)
     assert after.thread_id == "gone-thread"
     assert "не смог возобновить историю" in after.last_error
+
+
+def test_container_selection_is_derived_from_authenticated_owner(client, wired, monkeypatch):
+    from app.services import agent_target
+
+    first, a = op_user(client, "alice@example.com")
+    second, b = op_user(client, "bob@example.com")
+    one = new_session(client, a, openai_profile(first.id))
+    two = new_session(client, b, openai_profile(second.id))
+    selected = []
+
+    def resolve(owner):
+        selected.append(owner)
+        return agent_target.Target(wired.url, TOKEN)
+
+    monkeypatch.setattr(agent_target, "resolve", resolve)
+    url = f"/api/agent/sessions/{one['id']}/files"
+    assert client.get(url, headers=b).status_code == 404
+    assert not selected
+    assert client.put(url, params={"path": "note", "user_id": second.id}, headers=a, content=b"one").status_code == 200
+    assert selected == [first.id]
+    send(client, b, two["id"], "hello")
+    assert wait_idle(two["id"]).last_error is None
+    assert selected == [first.id, second.id]

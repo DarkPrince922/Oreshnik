@@ -871,14 +871,23 @@ Browser ──REST + WS──> FastAPI ──> Celery (queue `agent`) ──HTTP
                       Postgres  <── events stored one by one ──┘
 ```
 
-### Why a separate container (the decision that shapes everything)
+### One Codex container per account
 
-Codex is started with `--dangerously-bypass-approvals-and-sandbox`: the agent runs any command it likes, with no confirmation.
-Codex's own sandbox (bubblewrap) cannot run inside a container, so **the container is the sandbox**. `agent` therefore gets:
-no `docker.sock`, no `.env` (only `AGENT_TOKEN`), no route to Postgres and Redis (its own network `agentnet`; only the backend and
-`agent-worker` are on both), a read-only root filesystem, no capabilities, `no-new-privileges`, a pid and memory limit, and a non-root user.
-What it *can* do: write in its volume (`/data/agent/<session key>/work`), reach the internet (the model API, `git`, `pip`…).
-The worker running the panel's own code never executes what the agent produces.
+The API uses the authenticated owner. Celery looks up the owner of the persisted session.
+Both call `agent-manager` on a private Unix socket. The manager runs without a network,
+has host Docker authority, and accepts only a positive integer account ID. It creates a
+project-scoped container and bridge on demand, serializes provisioning, and returns a private
+DNS name and random per-container credential. Backend and agent-worker join that bridge.
+The old Compose service `agent` builds the image and exits. No shared daemon runs.
+The scan worker has no role in routing Codex requests.
+
+Only the owner's subdirectory of `agent_homes` is mounted at `/data/agent`.
+The process runs as UID 0 inside its own writable container, with all capabilities dropped,
+no-new-privileges, memory and PID limits, no Docker or manager socket and no panel .env.
+Sessions of one owner share this boundary. See README for the offline copy from `agent_data`.
+Each idle container stops itself. The manager removes its project-scoped containers and
+networks on graceful shutdown, retaining the homes. Budget one Docker bridge per account
+and size the host's address pools accordingly.
 
 - The model's API key travels in the body of each turn (`panel → agent` over the internal network, not TLS) into the environment
   of the Codex process only; it is never written to disk by agentd. The key is also **redacted from every stored event** should the
@@ -1115,8 +1124,8 @@ An operator can do this only for their own scans, an admin for any; the model is
 ### Limits, honestly
 
 - `app-server` is marked **experimental** by Codex; only 0.169.0 was checked, and the version is pinned in the image. A newer Codex may change the protocol.
-- **Sessions of different users share one container and one Unix user.** The container hides the panel's secrets, but an agent could read another session's folder (and its parent process's environment, `AGENT_TOKEN` included).
-  Treat the agent container as one trust domain: do not give «Агент» to people who must not see each other's work. (Separate containers per user would fix it; not built.)
+- All chats under one account share its container, including its process namespace and files.
+  Use separate accounts for separate people. The panel and the Docker host remain trusted.
 - No disk quota per session besides the upload and archive limits; a runaway agent can fill the volume.
 - Not run for real: the `agent` image and compose (no Docker daemon where this was written), a real model, and a real gateway with the full flow (the gateway cases are covered by the earlier checks in this document).
 
@@ -1184,7 +1193,7 @@ Tests: `tests/test_attention.py` (8), `src/lib/attention.test.ts` (7); the off-o
 ## 26. Tools for the agent: baked into the image, and self-installed at runtime
 
 The agent container (§20) starts with nothing but Codex, Python and Node — enough to read and patch code, not enough for most pentesting tasks. Two layers add
-to that, both inside the same sandbox the agent already runs in (no Docker socket, `read_only: true`, `cap_drop: [ALL]`, no DB/Redis/secrets, outbound internet
+to that, both inside the same sandbox the agent already runs in (no Docker socket, private writable layer, `cap_drop: [ALL]`, no DB/Redis/secrets, outbound internet
 only): everything here is for **authorized** testing — the agent's own targets (environments the operator owns or has written permission to test), the same rule
 that already governs Strix scans.
 
@@ -1204,12 +1213,10 @@ runtime, which is the point: nothing baked in can be tampered with from inside a
 `cap_drop: [ALL]` means tools that want raw sockets degrade rather than fail outright — `nmap` without `CAP_NET_RAW` falls back to its unprivileged TCP-connect
 scan (`-sT`) automatically; this is normal, documented `nmap` behaviour, not a bug here, and is enough for port discovery and most version/NSE checks.
 
-### Layer 2 — the agent installs more at runtime, no root
+### Layer 2 — per-session tools
 
-Baked-in coverage will always be incomplete; the agent decides for itself, mid-session, what else a task needs and installs it — without root, since the
-container never grants any. Three mechanisms, each already present in a stock Debian/Node image or added as one static binary, and each configured (in
-`spawn_env()`, `agentd/main.py`) to write only inside the session's own writable home (`agent_data` volume — the one place the read-only-rootfs container can
-write), never a system path uid 1000 cannot touch:
+The session home lives on the owner's persistent mount. System-wide installations outside it
+are lost on recreation. See `spawn_env()` in `agentd/main.py` for locations.
 
 - `pip install --user ...` → `~/.local/bin` (pip's own default; no extra configuration needed)
 - `npm install -g ...` → `~/.npm-global/bin`, via `NPM_CONFIG_PREFIX`
@@ -1227,7 +1234,7 @@ looked up — so this works correctly before the agent has installed anything, a
 
 ### What this does not do
 
-No listening sockets, no inbound ports, no reverse-shell catchers: the agent container has no published ports and sits on the isolated `agentnet` network, so
+No listening sockets, no inbound ports, no reverse-shell catchers: the agent container has no published ports and sits on a private bridge, so
 nothing outside Docker could reach a socket it opened anyway — raising that would need its own, separate decision about exposing a port, which has not been
 made. This section is tools the agent runs against things *it* connects out to, not things that connect in to it.
 
@@ -1240,13 +1247,13 @@ agent` before this ships.
 
 ## 27. A listener for the agent: a port the panel proxies in, on request
 
-§20 made `agent` deliberately unreachable from anywhere but the panel: no published port, no route but `agentnet`. That is right for commands the
+§20 made `agent` deliberately unreachable from anywhere but the panel: no published port, a private bridge for each account. That is right for commands the
 agent *initiates* (recon, `curl`, `git`), but it also means a capability some pentesting tasks genuinely need — catching an inbound connection,
 e.g. a reverse shell from an authorized target, or a webhook callback — had nowhere to land. This section is that one exception, made as
 narrow as the rest of the design allows it to be: **authorized testing only**, same as everywhere else in this panel.
 
 ```
-outside world ──TCP:4444──> backend (published, host network) ──TCP:4444──> agent container (agentnet, no published port)
+outside world ──TCP:4444──> backend (published, host network) ──TCP:4444──> agent container (per-user bridge, no published port)
                                     ↑ opened only by an explicit API call, for one session, one port, at a time
 ```
 
@@ -1256,7 +1263,7 @@ outside world ──TCP:4444──> backend (published, host network) ──TCP:
   needs only the `.env` change, no rebuild.
 - **Opened per session, not per deploy.** `POST /api/agent/sessions/{id}/listener {port}` picks one port out of the range and starts an
   `asyncio` TCP proxy in the **backend** process (`app/services/agent_listener.py`) between `0.0.0.0:<port>` (the host-published side) and
-  `agent:<port>` (the same port, reached over `agentnet` by the container's own Docker-DNS name — the one host this module will ever proxy to).
+  the owning user’s agent on that port, using the Docker DNS name returned by the manager.
   It is a dumb byte pipe both ways; it does not look inside the connection. `DELETE` closes it; `GET` reports it (also folded into
   `AgentSessionOut.listener_port`, shown in the session's settings in the panel). One port per session at a time — opening a second closes the first.
 - **The agent, not the panel, listens.** The proxy does not create a socket inside the container: the agent itself has to bind that port

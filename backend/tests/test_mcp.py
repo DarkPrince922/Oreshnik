@@ -51,7 +51,7 @@ def test_the_check_lists_the_tools_and_is_remembered(client, monkeypatch):
     _, h = op_user(client)
     server = make(client, h)
     sent = []
-    monkeypatch.setattr(agent_service, "check_mcp", lambda payload, timeout: sent.append(payload) or {"ok": True, "tools": [{"name": "search", "description": "d"}], "error": None})
+    monkeypatch.setattr(agent_service, "check_mcp", lambda user_id, payload, timeout: sent.append(payload) or {"ok": True, "tools": [{"name": "search", "description": "d"}], "error": None})
     out = client.post(f"/api/mcp/{server['id']}/check", headers=h).json()
     assert out["last_check"]["ok"] and out["last_check"]["tools"] == [{"name": "search", "description": "d"}]
     assert sent[0] == {"name": "shodan", "command": "npx", "args": ["-y", "shodan-mcp", "--mode", "read only"],

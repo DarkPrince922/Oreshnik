@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import os
+import signal
 import re
 import secrets
 import shutil
@@ -76,6 +77,29 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Oreshnik agentd", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+# Track entire ASGI requests including streamed responses and file transfers.
+class Activity:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        global last_request, in_flight
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        in_flight += 1
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            last_request = time.monotonic()
+            in_flight -= 1
+
+
+last_request = time.monotonic()
+in_flight = 0
+if os.getenv("AGENT_EXIT_ON_IDLE") == "1":
+    app.add_middleware(Activity)
 
 
 def require_token(authorization: str = Header(default="")) -> None:
@@ -1105,6 +1129,10 @@ async def _reaper() -> None:
                 session.sink, session.busy, session.active_turn = None, False, None
             elif session.server is not None and not session.busy and not session.pending and now - session.last_used > IDLE_SECONDS:
                 await _stop_server(session)
+        if (os.getenv("AGENT_EXIT_ON_IDLE") == "1" and not in_flight and now - last_request > IDLE_SECONDS
+                and not any(s.busy or s.pending for s in _sessions.values())):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
 
 
 _codex_check: tuple[float, bool, str] | None = None

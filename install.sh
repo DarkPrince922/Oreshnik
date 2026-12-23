@@ -51,6 +51,11 @@ if ! docker info >/dev/null 2>&1; then
 fi
 $DOCKER compose version >/dev/null 2>&1 || fail "Нет Docker Compose v2 (команда «docker compose»). Установите пакет docker-compose-plugin (в Arch — docker-compose)."
 
+api_version="$($DOCKER version --format '{{.Server.APIVersion}}')"
+if ! awk -F. '{exit !($1 > 1 || ($1 == 1 && $2 >= 45))}' <<< "$api_version"; then
+  fail "Для изоляции «Кода» нужен Docker Engine 26+ (API 1.45). Данные не изменены."
+fi
+
 # ── 2. .env: создать или починить ────────────────────────────────────────
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 # A Fernet key is 32 random bytes in URL-safe base64 (44 characters, "=" at the end).
@@ -139,7 +144,24 @@ fi
 # ── 4. Сборка и запуск ───────────────────────────────────────────────────
 say "Собираю и запускаю контейнеры (первый раз это занимает 5–15 минут)"
 # Every service reads .env, so all of them are brought up together: a container left running would keep its old settings.
-$DOCKER compose up -d --build --remove-orphans
+$DOCKER compose build
+# Quiesce both writers before the offline copy. A failed migration keeps the legacy volume intact.
+if [ -n "$($DOCKER compose ps -q agent)" ]; then
+  if [ -n "$($DOCKER compose ps -q postgres)" ]; then
+    busy="$($DOCKER compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
+SELECT to_regclass('public.agent_sessions') IS NOT NULL AS installed \gset
+\if :installed
+SELECT count(*) FROM agent_sessions WHERE status = 'running';
+\else
+SELECT 0;
+\endif
+SQL
+)"
+    [ "$busy" = 0 ] || fail "Есть активные ходы Codex ($busy). Дождитесь окончания и повторите обновление."
+  fi
+  $DOCKER compose stop backend agent-worker agent
+fi
+$DOCKER compose up -d --no-build --remove-orphans
 
 say "Жду, пока панель ответит"
 ready=0

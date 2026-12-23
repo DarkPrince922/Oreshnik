@@ -18,7 +18,7 @@ celery.conf.update(
     enable_utc=True,
     task_track_started=True,
     # Agent turns last minutes and have their own worker (docker-compose: agent-worker), so they cannot starve scans.
-    task_routes={"oreshnik.agent_turn": {"queue": "agent"}},
+    task_routes={"oreshnik.agent_turn": {"queue": "agent"}, "oreshnik.reap_stale_agent_turns": {"queue": "agent"}},
     result_expires=3600,
     # Scans run for minutes to hours: a worker process must take one job at a time instead of
     # hoarding queued scans it can't start yet.

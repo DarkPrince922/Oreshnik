@@ -20,13 +20,16 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+import httpx
+
 from app.core.config import settings
+from app.services import agent_target
 from app.services.agent import AgentError
 
 log = logging.getLogger("oreshnik.agent_listener")
 
 _RANGE_RE = re.compile(r"^(\d{1,5})-(\d{1,5})$")
-AGENT_HOST = "agent"  # the container's name on `agentnet` (docker-compose.yml) — the one host this may ever proxy to
+AGENT_HOST = "127.0.0.1"  # standalone loopback test fixture only
 BIND_HOST = "0.0.0.0"  # the host-facing side of the pipe; a test overrides this (and AGENT_HOST) to tell the two apart on one machine
 PIPE_CHUNK = 65536
 
@@ -86,8 +89,12 @@ async def _accept(port: int, caller_reader: asyncio.StreamReader, caller_writer:
         caller_writer.close()
         return
     try:
-        agent_reader, agent_writer = await asyncio.wait_for(asyncio.open_connection(AGENT_HOST, port), timeout=10.0)
-    except (OSError, asyncio.TimeoutError):
+        host = AGENT_HOST
+        if settings.agent_manager_socket:
+            target = await asyncio.to_thread(agent_target.resolve, listener.user_id)
+            host = httpx.URL(target.url).host
+        agent_reader, agent_writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=10.0)
+    except (OSError, asyncio.TimeoutError, httpx.HTTPError):
         log.info("listener on %s: nothing is listening inside the agent container yet", port)
         caller_writer.close()
         return

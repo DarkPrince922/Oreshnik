@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet
 
 # Must be set before anything from `app` is imported (settings are read once).
 os.environ["POSTGRES_DB"] = "oreshnik_test"
+os.environ["AGENT_MANAGER_SOCKET"] = ""  # local agentd test fixture
 os.environ["SECRET_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 # The tests about the queue and the settings page were written against these two baselines; the shipped defaults are higher.
 os.environ["SCAN_CONCURRENCY"] = "2"

@@ -6,6 +6,7 @@ written (`agent_live`, replaced as it grows and dropped when the item is finishe
 turn and nowhere else.
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Iterator
@@ -20,7 +21,7 @@ from app.core.config import settings
 from app.core.crypto import decrypt
 from app.models.agent import AgentEvent, AgentLive, AgentSession, AgentSessionStatus
 from app.models.llm_profile import LLMProfile, Provider
-from app.services import vast
+from app.services import agent_target, vast
 
 log = logging.getLogger("oreshnik.agent")
 
@@ -171,24 +172,21 @@ def live_delete(db: Session, session_id: int, key: str | None = None) -> None:
 
 # ── talking to the agent container ───────────────────────────────────────────
 
-def _headers() -> dict[str, str]:
-    return {"Authorization": f"Bearer {settings.agent_token}"}
+def agent_client(user_id: int, timeout: float | httpx.Timeout = 10.0) -> httpx.Client:
+    return httpx.Client(**agent_target.resolve(user_id).options(), timeout=timeout, transport=httpx.HTTPTransport(retries=5))
 
 
-def agent_client(timeout: float | httpx.Timeout = 10.0) -> httpx.Client:
-    return httpx.Client(base_url=settings.agent_url, headers=_headers(), timeout=timeout)
+async def agent_async_client(user_id: int, timeout: float | httpx.Timeout = 30.0) -> httpx.AsyncClient:
+    target = await asyncio.to_thread(agent_target.resolve, user_id)
+    return httpx.AsyncClient(**target.options(), timeout=timeout, transport=httpx.AsyncHTTPTransport(retries=5))
 
 
-def agent_async_client(timeout: float | httpx.Timeout = 30.0) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=settings.agent_url, headers=_headers(), timeout=timeout)
-
-
-def agent_health() -> dict:
+def agent_health(user_id: int) -> dict:
     """What the agent container says about itself, or {"ok": False, "detail": why not}."""
     if not settings.agent_token:
         return {"ok": False, "detail": "AGENT_TOKEN не задан: «Код» выключен"}
     try:
-        with agent_client(20.0) as client:  # the first check starts Codex once
+        with agent_client(user_id, 20.0) as client:  # the first check starts Codex once
             data = client.get("/health").json()
     except (httpx.HTTPError, ValueError) as exc:
         return {"ok": False, "detail": f"Контейнер агента недоступен: {exc.__class__.__name__}"}
@@ -198,10 +196,10 @@ def agent_health() -> dict:
     return {"ok": True, "detail": "на связи"}
 
 
-def _call(method: str, path: str, *, json_body: dict | None = None, timeout: float = 20.0) -> dict:
+def _call(user_id: int, method: str, path: str, *, json_body: dict | None = None, timeout: float = 20.0) -> dict:
     """One call to the agent container; `AgentError` (with the HTTP status it answered) when it cannot be done."""
     try:
-        with agent_client(timeout) as client:
+        with agent_client(user_id, timeout) as client:
             response = client.request(method, path, json=json_body)
     except httpx.HTTPError as exc:
         raise AgentError(f"Нет связи с контейнером агента ({exc.__class__.__name__})") from exc
@@ -217,40 +215,40 @@ def _call(method: str, path: str, *, json_body: dict | None = None, timeout: flo
         return {}
 
 
-def stop_turn(key: str) -> None:
+def stop_turn(user_id: int, key: str) -> None:
     try:
-        _call("POST", "/stop", json_body={"session_key": key}, timeout=15.0)
+        _call(user_id, "POST", "/stop", json_body={"session_key": key}, timeout=15.0)
     except AgentError as exc:
         log.warning("agent stop failed: %s", exc)
 
 
-def steer_turn(key: str, text: str) -> None:
-    _call("POST", "/steer", json_body={"session_key": key, "text": text})
+def steer_turn(user_id: int, key: str, text: str) -> None:
+    _call(user_id, "POST", "/steer", json_body={"session_key": key, "text": text})
 
 
-def answer_approval(key: str, request_id: str, decision: str, answers: dict | None = None) -> None:
-    _call("POST", "/approve", json_body={"session_key": key, "request_id": request_id, "decision": decision, "answers": answers})
+def answer_approval(user_id: int, key: str, request_id: str, decision: str, answers: dict | None = None) -> None:
+    _call(user_id, "POST", "/approve", json_body={"session_key": key, "request_id": request_id, "decision": decision, "answers": answers})
 
 
-def fork_files(key: str, new_key: str) -> None:
+def fork_files(user_id: int, key: str, new_key: str) -> None:
     """A copy of the session's files and conversation in the container, under a new key."""
-    _call("POST", f"/sessions/{key}/fork", json_body={"new_key": new_key}, timeout=300.0)
+    _call(user_id, "POST", f"/sessions/{key}/fork", json_body={"new_key": new_key}, timeout=300.0)
 
 
-def check_mcp(server: dict, timeout: float = 90.0) -> dict:
+def check_mcp(user_id: int, server: dict, timeout: float = 90.0) -> dict:
     """Start one MCP server in the agent container and list its tools: {ok, tools: [{name, description}], error}."""
-    return _call("POST", "/mcp/check", json_body={"server": server}, timeout=timeout)
+    return _call(user_id, "POST", "/mcp/check", json_body={"server": server}, timeout=timeout)
 
 
-def forget_session(key: str) -> None:
+def forget_session(user_id: int, key: str) -> None:
     try:
-        _call("DELETE", f"/sessions/{key}", timeout=30.0)
+        _call(user_id, "DELETE", f"/sessions/{key}", timeout=30.0)
     except AgentError as exc:
         log.warning("agent cleanup failed: %s", exc)
 
 
 def stream_turn(
-    *, key: str, prompt: str, thread_id: str | None, base_url: str, model: str, api_key: str, function_tools_only: bool = False,
+    *, user_id: int, key: str, prompt: str, thread_id: str | None, base_url: str, model: str, api_key: str, function_tools_only: bool = False,
     normalize_responses: bool = False, action: str = "message", instructions: str | None = None, effort: str | None = None,
     approval_mode: str = "auto", review_target: dict | None = None, revert_before: str | None = None, applied_instructions: str | None = None,
     web_search: str = "auto", goals: bool = False, goal_budget: int | None = None, skills: list[dict] | None = None, skills_digest: str = "",
@@ -271,7 +269,7 @@ def stream_turn(
     }
     timeout = httpx.Timeout(60.0, read=settings.agent_turn_timeout_seconds + 60.0)
     try:
-        with agent_client(timeout) as client, client.stream("POST", "/turn", json=body) as response:
+        with agent_client(user_id, timeout) as client, client.stream("POST", "/turn", json=body) as response:
             if response.status_code != 200:
                 response.read()
                 try:
@@ -373,7 +371,7 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
     error: str | None = None
     refused = False
     try:
-        if profile is None:
+        if profile is None or profile.user_id != user_id:
             raise AgentError("Профиль LLM удалён: выберите другой")
         if skills_error is not None:
             raise skills_error
@@ -397,7 +395,7 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
             error = None
             refused = False
             for event in stream_turn(
-                key=key, prompt=prompt, thread_id=thread_id, base_url=base_url, model=model, api_key=api_key, action=action,
+                user_id=user_id, key=key, prompt=prompt, thread_id=thread_id, base_url=base_url, model=model, api_key=api_key, action=action,
                 context_window=context_window, require_existing_thread=require_existing_thread,
                 function_tools_only=only_functions, normalize_responses=normalize_responses(profile),
                 instructions=instructions, applied_instructions=applied_instructions, effort=effort, approval_mode=approval_mode,

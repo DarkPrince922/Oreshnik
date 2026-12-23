@@ -212,7 +212,8 @@ class Settings(BaseSettings):
     strix_version: str = "1.8.1"
     strix_sandbox_image: str = "ghcr.io/usestrix/strix-sandbox:1.3.0"
 
-    # Agent («Агент»): Codex CLI in its own container (agentd/). The token must be the same on both sides; empty = feature off.
+    # The manager issues a distinct token per user. Empty agent_token disables the panel feature.
+    agent_manager_socket: str = "/control/manager.sock"
     agent_url: str = "http://agent:8100"
     agent_token: str = ""
     # Wall-clock limit of ONE turn (one message to the agent).

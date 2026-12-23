@@ -113,8 +113,8 @@ def _check_profile_alive(db: Session, user: User, session: AgentSession) -> None
 
 
 @router.get("/health")
-def health(_: User = Depends(require_operator)) -> dict:
-    return agent_service.agent_health()
+def health(user: User = Depends(require_operator)) -> dict:
+    return agent_service.agent_health(user.id)
 
 
 @router.get("/sessions", response_model=list[AgentSessionOut])
@@ -220,7 +220,7 @@ async def delete_session(session_id: int, user: User = Depends(require_operator)
     key = session.key
     db.delete(session)
     db.commit()
-    agent_service.forget_session(key)  # best effort: its working directory in the agent container
+    await run_in_threadpool(agent_service.forget_session, user.id, key)  # best effort: its working directory in the agent container
     await agent_listener.close_for_session(key)
 
 
@@ -262,7 +262,7 @@ def steer(session_id: int, body: AgentMessage, user: User = Depends(require_oper
     if session.status != AgentSessionStatus.running:
         raise HTTPException(status.HTTP_409_CONFLICT, "Сейчас нет хода, который можно дополнить: отправьте обычное сообщение")
     try:
-        agent_service.steer_turn(session.key, body.text)
+        agent_service.steer_turn(user.id, session.key, body.text)
     except AgentError as exc:
         raise _agent_http_error(exc)
     agent_service.append_event(db, session.id, "user", {"text": body.text, "steer": True})
@@ -276,7 +276,7 @@ def answer_approval(session_id: int, request_id: str, body: AgentApproval, user:
     """The user's answer to something the agent asked: approve a command or a file change, decline it, or answer its question."""
     session = _own_or_404(db, user, session_id)
     try:
-        agent_service.answer_approval(session.key, request_id[:64], body.decision, body.answers)
+        agent_service.answer_approval(user.id, session.key, request_id[:64], body.decision, body.answers)
     except AgentError as exc:
         raise _agent_http_error(exc)
 
@@ -369,7 +369,7 @@ def fork_session(session_id: int, user: User = Depends(require_operator), db: Se
         context_used=source.context_used, context_window=source.context_window, context_window_known=source.context_window_known,
     )
     try:
-        agent_service.fork_files(source.key, copy.key)
+        agent_service.fork_files(user.id, source.key, copy.key)
     except AgentError as exc:
         raise _agent_http_error(exc)
     db.add(copy)
@@ -387,7 +387,7 @@ def stop(session_id: int, user: User = Depends(require_operator), db: Session = 
     if session.status == AgentSessionStatus.running:
         session.cancel_requested = True
         db.commit()
-        agent_service.stop_turn(session.key)
+        agent_service.stop_turn(user.id, session.key)
         db.refresh(session)
     return _out(db, session)
 
@@ -487,7 +487,7 @@ async def _files_json(user: User, session_id: int, method: str, suffix: str, **k
     _require_enabled()
     key = await run_in_threadpool(_session_key, user.id, session_id)
     try:
-        async with agent_service.agent_async_client(60.0) as client:
+        async with await agent_service.agent_async_client(user.id, 60.0) as client:
             reply = await client.request(method, f"/sessions/{key}/{suffix}", **kwargs)
     except httpx.HTTPError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Нет связи с контейнером агента ({exc.__class__.__name__})")
@@ -522,7 +522,7 @@ async def files_upload(session_id: int, path: str, request: Request, user: User 
     _require_enabled()
     key = await run_in_threadpool(_session_key, user.id, session_id)
     try:
-        async with agent_service.agent_async_client(httpx.Timeout(30.0, read=300.0, write=300.0)) as client:
+        async with await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=300.0, write=300.0)) as client:
             reply = await client.put(f"/sessions/{key}/file", params={"path": path}, content=request.stream())
     except httpx.HTTPError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Нет связи с контейнером агента ({exc.__class__.__name__})")
@@ -538,7 +538,10 @@ async def files_upload(session_id: int, path: str, request: Request, user: User 
 async def _download(user: User, session_id: int, suffix: str, params: dict) -> StreamingResponse:
     _require_enabled()
     key = await run_in_threadpool(_session_key, user.id, session_id)
-    client = agent_service.agent_async_client(httpx.Timeout(30.0, read=600.0))
+    try:
+        client = await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=600.0))
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Контейнер пользователя недоступен") from exc
     try:
         reply = await client.send(client.build_request("GET", f"/sessions/{key}/{suffix}", params=params), stream=True)
     except httpx.HTTPError as exc:
@@ -645,7 +648,7 @@ async def from_scan(scan_id: int, body: AgentFromScan, user: User = Depends(requ
 
     out, key, files, draft = await run_in_threadpool(create)
     try:
-        async with agent_service.agent_async_client(httpx.Timeout(30.0, read=120.0, write=120.0)) as client:
+        async with await agent_service.agent_async_client(user.id, httpx.Timeout(30.0, read=120.0, write=120.0)) as client:
             for relative, data in files:
                 reply = await client.put(f"/sessions/{key}/file", params={"path": relative}, content=data)
                 if reply.status_code >= 400:
