@@ -1309,6 +1309,75 @@ def fold_system_into_instructions(body: dict) -> dict:
     return body
 
 
+IMAGE_PLACEHOLDER = "[image omitted: this model does not accept image input]"
+_IMAGE_PART_TYPES = ("input_image", "image_url", "image")
+
+
+def _replace_image_parts(value):
+    """(new value, changed): every image content part anywhere in `value` becomes a text placeholder of the same position."""
+    if isinstance(value, dict):
+        if value.get("type") in _IMAGE_PART_TYPES:
+            return {"type": "input_text", "text": IMAGE_PLACEHOLDER}, True
+        changed = False
+        out = {}
+        for key, item in value.items():
+            new, item_changed = _replace_image_parts(item)
+            out[key] = new
+            changed = changed or item_changed
+        return (out if changed else value), changed
+    if isinstance(value, list):
+        changed = False
+        out = []
+        for item in value:
+            new, item_changed = _replace_image_parts(item)
+            out.append(new)
+            changed = changed or item_changed
+        return (out if changed else value), changed
+    return value, False
+
+
+def strip_images(body: dict) -> dict:
+    """Images in `input` -> a text placeholder; the `view_image` tool is taken away.
+
+    A text-only model on llama.cpp (no mmproj) answers any request carrying an image with HTTP 500 "image input is not
+    supported", which Codex masks as its fake "experiencing high demand". The image does not have to be attached by the
+    user: Codex's own `view_image` tool returns a picture, and once that tool result is in the history every following
+    request of the session fails. The placeholder keeps the conversation usable and tells the model why it sees no picture.
+    """
+    changed = False
+    out = dict(body)
+    items = body.get("input")
+    if isinstance(items, list):
+        new_items = []
+        for item in items:
+            if isinstance(item, dict) and item.get("type") in _IMAGE_PART_TYPES:
+                # a bare image item is not a valid response input on its own; wrap it back into a user message
+                new_items.append({"type": "message", "role": "user", "content": [{"type": "input_text", "text": IMAGE_PLACEHOLDER}]})
+                changed = True
+            elif isinstance(item, dict) and isinstance(item.get("output"), dict) and item["output"].get("type") in _IMAGE_PART_TYPES:
+                new_items.append({**item, "output": [{"type": "input_text", "text": IMAGE_PLACEHOLDER}]})
+                changed = True
+            else:
+                new, item_changed = _replace_image_parts(item)
+                new_items.append(new)
+                changed = changed or item_changed
+        if changed:
+            out["input"] = new_items
+    tools = body.get("tools")
+    if isinstance(tools, list):
+        def is_view_image(tool) -> bool:
+            if not isinstance(tool, dict):
+                return False
+            fn = tool.get("function")
+            name = tool.get("name") or (fn.get("name") if isinstance(fn, dict) else None)
+            return name == "view_image"
+        kept = [t for t in tools if not is_view_image(t)]
+        if len(kept) != len(tools):
+            out["tools"] = kept
+            changed = True
+    return out if changed else body
+
+
 @app.api_route("/compat/{token}/{path:path}", methods=["GET", "POST"])
 async def compat(token: str, path: str, request: Request) -> Response:
     conf = _compat.get(token)
@@ -1326,6 +1395,10 @@ async def compat(token: str, path: str, request: Request) -> Response:
             fixed = fold_system_into_instructions(body)
             if fixed is not body:
                 body = fixed
+                content = json.dumps(body, ensure_ascii=False).encode()
+            clean = strip_images(body)
+            if clean is not body:
+                body = clean
                 content = json.dumps(body, ensure_ascii=False).encode()
             if conf.flatten:
                 body, mapping = toolfold.unfold_request(body)

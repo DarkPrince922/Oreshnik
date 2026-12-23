@@ -43,13 +43,14 @@ services:
       - ./backend:/app
       - strix_runs:/data/strix_runs
       - agent_control:/control:ro
-    networks:
-      default:
-        aliases: [listener-private]
     ports:
       - "8000:8000"
-      # Local host only. The backend must never bind these ports on user bridges.
-      - "127.0.0.1:4444-4450:4444-4450"
+      # Fixed range for the agent's listener (docs/ARCHITECTURE.md §27): the panel publishes these host ports so the agent
+      # can accept inbound connections (reverse shells from authorized targets, webhooks). Inside the container the
+      # backend listens on 0.0.0.0 because Docker may publish the port through any interface backend is attached to.
+      # AGENT_LISTENER_PORTS in .env is the matching toggle the API checks; leave it empty to turn the feature off
+      # without editing this file (nothing is bound until a session opens a port).
+      - "0.0.0.0:4444-5000:4444-5000"
     depends_on:
       agent-manager:
         condition: service_healthy
