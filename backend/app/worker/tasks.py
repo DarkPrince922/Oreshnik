@@ -1077,3 +1077,58 @@ def enigma_run(session_id: int) -> dict:
             row.heartbeat_at = _utcnow()
             db.commit()
     return {"status": status, "flag": bool(final and final.get("flag"))}
+
+
+@celery.task(name="oreshnik.reap_stale_enigma_sessions")
+def reap_stale_enigma_sessions() -> int:
+    """A CTF session whose worker vanished (no event for `enigma_stale_seconds`) is marked failed and frees its slot."""
+    cutoff = _utcnow() - timedelta(seconds=settings.enigma_stale_seconds)
+    reaped: list[tuple[str, int | None]] = []
+    with SessionLocal() as db:
+        stale = db.scalars(
+            select(EnigmaSession).where(
+                EnigmaSession.status == "running",
+                func.coalesce(EnigmaSession.heartbeat_at, EnigmaSession.updated_at) < cutoff,
+            )
+        ).all()
+        for session in stale:
+            message = "Воркер потерян: CTF-сессия прервана"
+            seq = session.next_seq or 0
+            db.add(EnigmaEvent(
+                session_id=session.id, seq=seq, kind="error",
+                payload={"type": "error", "message": message},
+            ))
+            db.add(EnigmaEvent(
+                session_id=session.id, seq=seq + 1, kind="done",
+                payload={"type": "done", "status": "error", "turns": session.turns, "message": message},
+            ))
+            session.next_seq = seq + 2
+            session.status = "failed"
+            session.error = message
+            session.cancel_requested = False
+            reaped.append((session.key, session.runner_id))
+        db.commit()
+
+    for key, runner_id in reaped:
+        name = _enigma_container_name(key)
+        if runner_id is None:
+            try:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+            except Exception:
+                pass
+            continue
+        try:
+            with SessionLocal() as db:
+                runner = db.get(Runner, runner_id)
+                if runner is not None:
+                    db.expunge(runner)
+            if runner is not None:
+                with SshConnection(target_for(runner)) as conn:
+                    conn.run(
+                        f"docker rm -f {q(name)} >/dev/null 2>&1 || true; "
+                        f"pkill -f {q('oreshnik-enigma.*' + key)} >/dev/null 2>&1 || true",
+                        timeout=30,
+                    )
+        except Exception:
+            log.warning("could not clean up the sandbox of stale EnIGMA session %s", key)
+    return len(reaped)

@@ -251,6 +251,12 @@ class Settings(BaseSettings):
     enigma_llm_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     enigma_max_turns: int = Field(default=40, ge=1, le=200)
     max_enigma_sessions_per_user: int = 30
+    # Одновременно выполняющиеся CTF-сессии: на аккаунт, на локальном сервере панели и на одном SSH-раннере.
+    enigma_max_active_per_user: int = Field(default=1, ge=1, le=50)
+    enigma_max_active_local: int = Field(default=2, ge=1, le=64)
+    enigma_max_active_per_runner: int = Field(default=2, ge=1, le=128)
+    # Сессия без событий столько секунд считается потерянной (воркер пропал) и освобождает слот.
+    enigma_stale_seconds: int = Field(default=900, ge=60, le=86400)
 
     # CORS
     # Written as a plain list — CORS_ORIGINS=http://203.0.113.5:5173,http://localhost:5173 — or as JSON. Docker Compose strips

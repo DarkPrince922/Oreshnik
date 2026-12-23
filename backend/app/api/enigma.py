@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.agent_server import require_agent_user
@@ -27,6 +27,8 @@ log = logging.getLogger("oreshnik.enigma_api")
 router = APIRouter(prefix="/api/enigma", tags=["enigma"])
 
 NEW_TITLE = "Новая CTF-сессия"
+# Сериализует старты CTF-сессий, чтобы подсчёт занятых слотов не гонялся между запросами.
+ENIGMA_START_LOCK = 760412
 
 
 def _own_or_404(db: Session, user: User, session_id: int) -> EnigmaSession:
@@ -163,6 +165,35 @@ def start_session(session_id: int, user: User = Depends(require_agent_user), db:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "LLM-профиль удалён — создайте новую сессию")
     _usable_profile(db, user, session.llm_profile_id, session.llm_model)
     _usable_runner(db, session.runner_id)
+    from app.core.config import settings
+
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ENIGMA_START_LOCK})
+    active_user = db.scalar(select(func.count()).select_from(EnigmaSession).where(
+        EnigmaSession.user_id == user.id, EnigmaSession.status == "running",
+    ))
+    if active_user >= settings.enigma_max_active_per_user:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Уже выполняется {active_user} CTF-задача: дождитесь завершения или остановите её (лимит на аккаунт — {settings.enigma_max_active_per_user})",
+        )
+    if session.runner_id is None:
+        active_local = db.scalar(select(func.count()).select_from(EnigmaSession).where(
+            EnigmaSession.runner_id.is_(None), EnigmaSession.status == "running",
+        ))
+        if active_local >= settings.enigma_max_active_local:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Сервер панели занят CTF-задачами ({active_local}/{settings.enigma_max_active_local}): попробуйте позже или выберите SSH-раннер",
+            )
+    else:
+        active_runner = db.scalar(select(func.count()).select_from(EnigmaSession).where(
+            EnigmaSession.runner_id == session.runner_id, EnigmaSession.status == "running",
+        ))
+        if active_runner >= settings.enigma_max_active_per_runner:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Раннер занят CTF-задачами ({active_runner}/{settings.enigma_max_active_per_runner}): попробуйте позже или выберите другой хост",
+            )
     db.execute(delete(EnigmaEvent).where(EnigmaEvent.session_id == session.id))
     session.status = "running"
     session.flag = None

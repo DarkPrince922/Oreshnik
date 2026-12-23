@@ -394,3 +394,99 @@ def test_remote_stream_writes_spec_and_streams_runner_output(tmp_path, monkeypat
         assert any("flag{ssh}" in line for line in lines)
     finally:
         host.stop()
+
+
+# ── несколько пользователей: лимиты слотов и потерянный воркер ─────────────
+
+def _mark_running(session_id: int, *, runner_id: int | None = None, old: bool = False) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    with SessionLocal() as db:
+        row = db.get(EnigmaSession, session_id)
+        if runner_id is not None:
+            row.runner_id = runner_id
+        row.status = "running"
+        row.heartbeat_at = datetime.now(timezone.utc) - timedelta(hours=1) if old else datetime.now(timezone.utc)
+        db.commit()
+
+
+def _started_ok(client, headers, session_id: int, monkeypatch) -> int:
+    def done(session, profile_obj, runner, on_line):
+        on_line(json.dumps({"type": "done", "status": "flag", "flag": "flag{ok}", "turns": 1}))
+        return "finished"
+
+    monkeypatch.setattr(tasks, "_enigma_run_process", done)
+    return client.post(f"/api/enigma/sessions/{session_id}/start", headers=headers).status_code
+
+
+def test_one_running_session_per_user_and_local_slots_are_shared(client, agent_user, monkeypatch):
+    user, headers, admin_headers = agent_user
+    profile = openai_profile(user.id)
+    first = client.post("/api/enigma/sessions", json=session_body(profile.id, challenge_name="one"), headers=headers).json()
+    second = client.post("/api/enigma/sessions", json=session_body(profile.id, challenge_name="two"), headers=headers).json()
+    _mark_running(first["id"])
+    r = client.post(f"/api/enigma/sessions/{second['id']}/start", headers=headers)
+    assert r.status_code == 409 and "лимит на аккаунт" in r.json()["detail"]
+
+    # Another user takes the second local slot.
+    other, other_headers = op_user(client, "second@example.com")
+    _grant_agent(client, admin_headers, other.id)
+    other_profile = openai_profile(other.id, name="oa2")
+    filler = client.post("/api/enigma/sessions", json=session_body(other_profile.id), headers=other_headers).json()
+    _mark_running(filler["id"])
+
+    # A third user finds the local server out of slots.
+    third_user, third_headers = op_user(client, "third@example.com")
+    _grant_agent(client, admin_headers, third_user.id)
+    third_profile = openai_profile(third_user.id, name="oa3")
+    third = client.post("/api/enigma/sessions", json=session_body(third_profile.id), headers=third_headers).json()
+    r = client.post(f"/api/enigma/sessions/{third['id']}/start", headers=third_headers)
+    assert r.status_code == 409 and "Сервер панели занят" in r.json()["detail"]
+
+    # Finishing a task frees a slot.
+    with SessionLocal() as db:
+        db.get(EnigmaSession, filler["id"]).status = "done"
+        db.commit()
+    assert _started_ok(client, third_headers, third["id"], monkeypatch) == 202
+    assert client.get(f"/api/enigma/sessions/{third['id']}", headers=third_headers).json()["status"] == "done"
+
+
+def test_per_runner_limit_and_stale_session_reaper(client, agent_user, fake_host, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.config import settings
+
+    user, headers, admin_headers = agent_user
+    monkeypatch.setattr(settings, "enigma_max_active_per_user", 10)
+    monkeypatch.setattr(settings, "enigma_max_active_per_runner", 1)
+    profile = openai_profile(user.id)
+    runner = make_ssh_runner(fake_host, name="r1", trusted=True)
+    with SessionLocal() as db:
+        row = db.get(type(runner), runner.id)
+        row.status = RunnerStatus.online
+        row.enigma_installed = True
+        db.commit()
+
+    other, other_headers = op_user(client, "runner-other@example.com")
+    _grant_agent(client, admin_headers, other.id)
+    other_profile = openai_profile(other.id, name="op")
+    busy = client.post("/api/enigma/sessions", json=session_body(other_profile.id, runner_id=runner.id), headers=other_headers).json()
+    _mark_running(busy["id"], runner_id=runner.id)
+
+    mine = client.post("/api/enigma/sessions", json=session_body(profile.id, runner_id=runner.id), headers=headers).json()
+    r = client.post(f"/api/enigma/sessions/{mine['id']}/start", headers=headers)
+    assert r.status_code == 409 and "Раннер занят" in r.json()["detail"]
+
+    # A running session whose worker went silent is reaped and its slot is freed.
+    with SessionLocal() as db:
+        stale = db.get(EnigmaSession, busy["id"])
+        stale.heartbeat_at = None
+        stale.updated_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        db.commit()
+    monkeypatch.setattr(tasks.subprocess, "run", lambda *a, **k: None)
+    assert tasks.reap_stale_enigma_sessions() == 1
+    with SessionLocal() as db:
+        row = db.get(EnigmaSession, busy["id"])
+        assert row.status == "failed" and "Воркер потерян" in row.error
+        kinds = [e.kind for e in db.query(EnigmaEvent).filter(EnigmaEvent.session_id == busy["id"]).order_by(EnigmaEvent.seq)]
+        assert kinds == ["error", "done"]
