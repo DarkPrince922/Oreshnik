@@ -387,8 +387,9 @@ function ScheduleCard({
 
 export default function Schedules() {
   const navigate = useNavigate();
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
   const showOwner = hasRole("admin");
+  const canLocal = hasRole("admin") || user?.local_runner_access === true;
 
   const [items, setItems] = useState<Schedule[] | null>(null);
   const [runners, setRunners] = useState<Runner[]>([]);
@@ -408,7 +409,7 @@ export default function Schedules() {
 
   useEffect(() => {
     void load();
-    listRunners().then((r) => setRunners(r.filter((x) => x.is_own))).catch(() => undefined);
+    listRunners().then((r) => setRunners(r.filter((x) => x.is_own && (canLocal || x.kind !== "local")))).catch(() => undefined);
     listProfiles(true).then(setProfiles).catch(() => undefined);
   }, [load]);
 

@@ -117,6 +117,16 @@ export default function Users() {
                         Агент: {u.role === "admin" || u.agent_access ? "да" : "нет"}
                       </Button>
                     )}
+                    {u.role !== "viewer" && (
+                      <Button
+                        className={u.role === "admin" || u.local_runner_access ? "!border-accent/40 !bg-accent/15 !px-3 !py-1.5 text-xs !text-white" : "!px-3 !py-1.5 text-xs"}
+                        disabled={u.role === "admin" || pending === u.id}
+                        title={u.role === "admin" ? "Администраторам локальный раннер доступен всегда" : u.local_runner_access ? "Запретить локальный раннер (Strix + Docker на сервере панели)" : "Разрешить локальный раннер (Strix + Docker на сервере панели)"}
+                        onClick={() => mutate(u.id, () => updateUser(u.id, { local_runner_access: !u.local_runner_access }))}
+                      >
+                        Локальный раннер: {u.role === "admin" || u.local_runner_access ? "да" : "нет"}
+                      </Button>
+                    )}
                     <Button className="!px-3 !py-1.5 text-xs" disabled={pending === u.id} onClick={() => resetPassword(u)}>Пароль</Button>
                     <Button className="!px-3 !py-1.5 text-xs" disabled={self || pending === u.id} onClick={() => mutate(u.id, () => updateUser(u.id, { is_active: !u.is_active }))}>
                       {u.is_active ? "Отключить" : "Включить"}

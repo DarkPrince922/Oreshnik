@@ -250,7 +250,7 @@ def continue_scan(
         except ScanRequestError as exc:
             raise HTTPException(exc.status_code, exc.detail)
     try:
-        check_runner_usable(runner)
+        check_runner_usable(runner, user)
     except ScanRequestError as exc:
         raise HTTPException(exc.status_code, exc.detail)
 

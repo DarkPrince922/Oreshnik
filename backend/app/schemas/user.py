@@ -30,6 +30,7 @@ class UserOut(BaseModel):
     role: Role
     is_active: bool
     agent_access: bool = False
+    local_runner_access: bool = True
     created_at: datetime
 
 
@@ -51,6 +52,7 @@ class UserUpdate(BaseModel):
     role: Role | None = None
     is_active: bool | None = None
     agent_access: bool | None = None
+    local_runner_access: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
 

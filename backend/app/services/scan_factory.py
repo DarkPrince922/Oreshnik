@@ -18,6 +18,7 @@ from app.models.runner import Runner, RunnerKind
 from app.models.scan import ACTIVE_STATUSES, Scan, ScanMode, ScanStatus
 from app.models.user import Role, User
 from app.services.ssh_runner import is_configured, is_provisioning
+from app.services.runner_access import LOCAL_RUNNER_FORBIDDEN, can_use_local_runner
 from app.services.targets import TargetKind, classify_all, target_key
 
 
@@ -43,9 +44,11 @@ class Resolved:
     model: str | None = None   # chosen from the profile's models; None = the profile's own default
 
 
-def check_runner_usable(runner: Runner) -> None:
+def check_runner_usable(runner: Runner, user: User | None = None) -> None:
     """Refuse what can never work, before a scan is created (so a schedule is switched off with a reason instead of
     producing a failed scan every night)."""
+    if user is not None and runner.kind == RunnerKind.local and not can_use_local_runner(user):
+        raise ScanRequestError(403, LOCAL_RUNNER_FORBIDDEN)
     if runner.kind == RunnerKind.ssh:
         if not is_configured(runner):
             raise ScanRequestError(422, "SSH-раннер не настроен: нужны хост, пользователь и ключ или пароль")
@@ -61,6 +64,8 @@ def default_runner_for(db: Session, user: User) -> Runner:
         wanted = RunnerKind(settings.default_runner)
     except ValueError:
         wanted = RunnerKind.mock
+    if wanted == RunnerKind.local and not can_use_local_runner(user):
+        raise ScanRequestError(403, LOCAL_RUNNER_FORBIDDEN)
     runner = db.scalar(
         select(Runner).where(Runner.kind == wanted, Runner.owner_id == user.id).order_by(Runner.id)
     )
@@ -98,7 +103,7 @@ def resolve_request(
             raise ScanRequestError(404, "Раннер не найден")
     else:
         runner = default_runner_for(db, user)
-    check_runner_usable(runner)
+    check_runner_usable(runner, user)
     if runner.kind == RunnerKind.ssh and any(kind == TargetKind.path for _, kind in classified):
         raise ScanRequestError(
             422,

@@ -14,6 +14,7 @@ import {
   type RunnerKind,
   type RunnerStatus,
 } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { authLabel, sshActions } from "../lib/hostKey";
 import { limitsLine } from "../lib/runnerLimits";
 import { confirm } from "../lib/confirm";
@@ -27,6 +28,8 @@ const STATUS: Record<RunnerStatus, { label: string; tone: "ok" | "warn" | "bad" 
 };
 
 export default function Runners() {
+  const { user } = useAuth();
+  const canLocal = user?.role === "admin" || user?.local_runner_access === true;
   const [runners, setRunners] = useState<Runner[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState<number | null>(null);
@@ -132,6 +135,7 @@ export default function Runners() {
         <motion.div variants={stagger} initial="hidden" animate="show" className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(22rem,1fr))] [&>*]:max-w-[44rem]">
           {own.map((r) => {
             const st = STATUS[r.status];
+            const localForbidden = r.kind === "local" && !canLocal;
             return (
               <motion.div key={r.id} variants={rise} data-testid={`runner-${r.id}`}>
                 <Card className="flex h-full flex-col p-5 transition-colors hover:border-accent/30">
@@ -148,6 +152,7 @@ export default function Runners() {
                     <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
                       {r.kind === "ssh" && r.agent_installed && <Badge tone="ok">Код</Badge>}
                       {r.kind === "ssh" && r.enigma_installed && <Badge tone="ok">EnIGMA</Badge>}
+                      {localForbidden && <Badge tone="warn">запрещён</Badge>}
                       <Badge tone="accent">{KIND_LABEL[r.kind]}</Badge>
                     </div>
                   </div>
@@ -159,6 +164,7 @@ export default function Runners() {
                       · {r.last_seen_at ? `в сети ${relativeTime(r.last_seen_at)}` : "ещё не был в сети"}
                     </span>
                   </div>
+                  {localForbidden && <p className="mt-2 text-xs leading-relaxed text-signal-warn">Локальный раннер запрещён администратором — используйте SSH-раннер.</p>}
                   {r.status_detail && <p className="mt-2 text-xs leading-relaxed text-slate-500">{r.status_detail}</p>}
                   <p className="mt-2 text-[11px] text-slate-500" data-testid="limits">{limitsLine(r)}</p>
 
@@ -170,14 +176,14 @@ export default function Runners() {
                   )}
 
                   <div className="mt-5 flex flex-wrap gap-2 pt-1">
-                    <Button loading={checking === r.id} disabled={r.status === "provisioning"} onClick={() => check(r)} className="flex-1">Проверить</Button>
+                    <Button loading={checking === r.id} disabled={r.status === "provisioning" || localForbidden} onClick={() => check(r)} className="flex-1">Проверить</Button>
                     {r.kind === "ssh" && sshActions(r).canInstall && (
                       <Button variant="primary" onClick={() => setInstalling(r)}>Установить</Button>
                     )}
                     {r.kind === "ssh" && r.has_provision_log && r.status !== "provisioning" && (
                       <Button onClick={() => setLogOpen((o) => ({ ...o, [r.id]: !o[r.id] }))}>{logOpen[r.id] ? "Скрыть журнал" : "Журнал"}</Button>
                     )}
-                    <Button disabled={r.status === "provisioning"} onClick={() => openEdit(r)}>Изменить</Button>
+                    <Button disabled={r.status === "provisioning" || localForbidden} onClick={() => openEdit(r)}>Изменить</Button>
                     <Button variant="danger" loading={deleting === r.id} onClick={() => remove(r)}>✕</Button>
                   </div>
                 </Card>

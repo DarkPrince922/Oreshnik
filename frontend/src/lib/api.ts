@@ -82,6 +82,8 @@ export interface User {
   is_active: boolean;
   /** May use «Агент» (their own OpenHands server). Administrators always may. */
   agent_access: boolean;
+  /** May create and use a local runner (Strix + Docker on the panel server). Administrators always may. */
+  local_runner_access: boolean;
   created_at: string;
 }
 
@@ -240,7 +242,7 @@ export const changePassword = (current_password: string, new_password: string) =
 export const listUsers = async () => (await api.get<User[]>("/api/users")).data;
 export const createUser = async (body: { email: string; password: string; role: Role }) =>
   (await api.post<User>("/api/users", body)).data;
-export const updateUser = async (id: number, body: Partial<{ role: Role; is_active: boolean; agent_access: boolean; password: string }>) =>
+export const updateUser = async (id: number, body: Partial<{ role: Role; is_active: boolean; agent_access: boolean; local_runner_access: boolean; password: string }>) =>
   (await api.patch<User>(`/api/users/${id}`, body)).data;
 export const deleteUser = (id: number) => api.delete(`/api/users/${id}`);
 

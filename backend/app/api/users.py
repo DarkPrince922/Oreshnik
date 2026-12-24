@@ -64,6 +64,8 @@ def update_user(
         user.is_active = body.is_active
     if body.agent_access is not None:
         user.agent_access = body.agent_access
+    if body.local_runner_access is not None:
+        user.local_runner_access = body.local_runner_access
     if body.password is not None:
         user.password_hash = hash_password(body.password)
     db.commit()

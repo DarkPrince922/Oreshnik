@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.crypto import decrypt
 from app.models.runner import Runner, RunnerKind, RunnerStatus
 from app.models.user import User
+from app.services.runner_access import can_use_local_runner
 from app.services.ssh import SshConnection, SshError, SshErrorKind
 from app.services.ssh_runner import target_for
 
@@ -35,9 +36,10 @@ def select_runner(db: Session, user: User) -> Selection:
     for r in ssh:
         if r.status == RunnerStatus.online and r.agent_installed and r.ssh_host_key:
             return Selection("ready", r, f"Выполняется на раннере «{r.name}»")
-    for r in runners:
-        if r.kind == RunnerKind.local and r.status == RunnerStatus.online:
-            return Selection("ready", r, f"Выполняется локально (раннер «{r.name}»)")
+    if can_use_local_runner(user):
+        for r in runners:
+            if r.kind == RunnerKind.local and r.status == RunnerStatus.online:
+                return Selection("ready", r, f"Выполняется локально (раннер «{r.name}»)")
     if ssh:
         if any(r.status == RunnerStatus.provisioning for r in ssh):
             return Selection("needs_install", ssh[0], "На раннере идёт установка — дождитесь её окончания")

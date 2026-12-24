@@ -20,8 +20,9 @@ const MOCK_DIRECTIVES = [
 
 export default function NewScan() {
   const navigate = useNavigate();
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
   const isAdmin = hasRole("admin");
+  const canLocal = isAdmin || user?.local_runner_access === true;
 
   const [runners, setRunners] = useState<Runner[] | null>(null);
   const [profiles, setProfiles] = useState<LLMProfile[] | null>(null);
@@ -42,7 +43,7 @@ export default function NewScan() {
     Promise.all([listRunners(), listProfiles(true)])
       .then(([r, p]) => {
         if (!alive) return;
-        const own = r.filter((x) => x.is_own);
+        const own = r.filter((x) => x.is_own && (canLocal || x.kind !== "local"));
         setRunners(own);
         setProfiles(p);
         const preferred = own.find((x) => x.status === "online" && x.kind !== "ssh") ?? own.find((x) => x.kind !== "ssh") ?? own[0];

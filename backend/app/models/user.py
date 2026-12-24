@@ -23,6 +23,9 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(default=True)
     # May use «Агент» (their own OpenHands server, root on it): an administrator decides. Administrators always may.
     agent_access: Mapped[bool] = mapped_column(default=False)
+    # May create and use a local runner (Strix + Docker on the panel server): an administrator can forbid it.
+    # Administrators always may.
+    local_runner_access: Mapped[bool] = mapped_column(default=True, server_default="true")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

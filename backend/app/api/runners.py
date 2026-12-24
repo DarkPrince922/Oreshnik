@@ -13,6 +13,7 @@ from app.models.runner import Runner, RunnerKind, RunnerStatus
 from app.models.user import Role, User
 from app.schemas.runner import ProvisionLog, RunnerCreate, RunnerOut, RunnerUpdate, TrustHostKey
 from app.services import agent_tunnel
+from app.services.runner_access import LOCAL_RUNNER_FORBIDDEN, can_use_local_runner
 from app.services.scan_factory import effective_scans_per_user
 from app.services.ssh import SshError, fingerprint, key_algorithm
 from app.services.ssh_runner import is_provisioning
@@ -102,6 +103,8 @@ def list_runners(
 def create_runner(
     body: RunnerCreate, user: User = Depends(require_operator), db: Session = Depends(get_db)
 ) -> RunnerOut:
+    if body.kind == RunnerKind.local and not can_use_local_runner(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, LOCAL_RUNNER_FORBIDDEN)
     runner = Runner(
         owner_id=user.id,
         name=body.name,
@@ -134,6 +137,8 @@ def update_runner(
     db: Session = Depends(get_db),
 ) -> RunnerOut:
     runner = _owned_or_404(db, user, runner_id)
+    if runner.kind == RunnerKind.local and not can_use_local_runner(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, LOCAL_RUNNER_FORBIDDEN)
     if body.name is not None:
         runner.name = body.name
     # Limits apply to every kind, and null is a real answer here ("back to the default" / "no limit").
@@ -209,6 +214,8 @@ def check_runner_now(
 ) -> RunnerOut:
     """Run the health check on the worker and return the refreshed runner."""
     runner = _owned_or_404(db, user, runner_id)
+    if runner.kind == RunnerKind.local and not can_use_local_runner(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, LOCAL_RUNNER_FORBIDDEN)
     try:
         timeout = SSH_CHECK_TIMEOUT_SECONDS if runner.kind == RunnerKind.ssh else CHECK_TIMEOUT_SECONDS
         runner_check.delay(runner.id).get(timeout=timeout)

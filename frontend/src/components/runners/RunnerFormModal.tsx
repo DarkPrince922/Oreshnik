@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { Button, ErrorNote, Field, Modal } from "../ui";
 import { createRunner, errorMessage, updateRunner, type Runner, type RunnerKind } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
 import { hasLogin } from "../../lib/hostKey";
 import { MAX_SCANS_PER_USER_CAP, MAX_TARGETS_CAP, defaultTargetsField, parseLimit } from "../../lib/runnerLimits";
 
@@ -38,6 +39,8 @@ export default function RunnerFormModal({
   onClose: () => void;
   onSaved: (r: Runner) => void;
 }) {
+  const { user } = useAuth();
+  const canLocal = user?.role === "admin" || user?.local_runner_access === true;
   const [form, setForm] = useState<Form>(emptyForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,9 +62,10 @@ export default function RunnerFormModal({
         targets_touched: true,
       });
     } else {
-      setForm({ ...emptyForm, kind: defaultKind, max_targets: defaultTargetsField(defaultKind) });
+      const kind = defaultKind === "local" && !canLocal ? "ssh" : defaultKind;
+      setForm({ ...emptyForm, kind, max_targets: defaultTargetsField(kind) });
     }
-  }, [open, editing, defaultKind]);
+  }, [open, editing, defaultKind, canLocal]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -129,7 +133,7 @@ export default function RunnerFormModal({
               }}
             >
               <option value="mock">Mock (симуляция)</option>
-              <option value="local">Локальный (Strix + Docker)</option>
+              {canLocal && <option value="local">Локальный (Strix + Docker)</option>}
               <option value="ssh">SSH-хост</option>
             </select>
           </Field>
