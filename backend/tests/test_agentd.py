@@ -834,6 +834,46 @@ def test_the_gateway_receives_the_folded_body(agentd):
     assert sent["instructions"] == "spec" and [i["role"] for i in sent["input"]] == ["user"]
 
 
+def test_message_content_arrays_become_strings_for_the_gateway(agentd):
+    """Codex sends user messages as `[{"type":"input_text",...}]`; the rvyprivate Responses adapter behind the glm-5.4
+    VIP gateway answers that with 400 `rvyprivate: invalid request parameters` and takes the text as a string."""
+    body = {"model": "m", "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "two"}, {"type": "text", "text": "parts"}]},
+        {"type": "function_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": "out"}]},
+        {"role": "user", "content": "already a string"},
+    ]}
+    fixed = agentd.module.flatten_text_content(body)
+    assert [i.get("content") or i.get("output") for i in fixed["input"]] == ["go", "ok", "two\nparts", "out", "already a string"]
+    assert "input" in body and isinstance(body["input"][0]["content"], list)  # the caller's body is not mutated
+
+
+def test_content_with_non_text_parts_is_left_alone(agentd):
+    body = {"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "f1"}]}]}
+    assert agentd.module.flatten_text_content(body) is body
+
+
+def test_a_body_without_content_arrays_is_left_alone(agentd):
+    body = {"input": [{"role": "user", "content": "go"}, {"type": "function_call_output", "call_id": "c1", "output": "out"}]}
+    assert agentd.module.flatten_text_content(body) is body
+
+
+def test_the_gateway_receives_text_content_as_strings(agentd):
+    seen: list = []
+    upstream = run_upstream(["data: [DONE]", ""], seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
+        body = {"model": "m", "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]},
+        ]}
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json=body, timeout=20)
+    finally:
+        upstream.shutdown()
+    assert r.status_code == 200
+    assert seen[0]["body"]["input"] == [{"type": "message", "role": "user", "content": "go"}]
+
+
 def test_the_gateway_receives_no_images_and_no_view_image_tool(agentd):
     seen: list = []
     upstream = run_upstream(["data: [DONE]", ""], seen)

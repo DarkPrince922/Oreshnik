@@ -1380,6 +1380,53 @@ def strip_images(body: dict) -> dict:
     return out if changed else body
 
 
+_TEXT_PART_TYPES = ("input_text", "output_text", "text")
+
+
+def _text_parts_text(parts) -> str | None:
+    """The joined text of a content array made only of text parts, or None when it has anything else."""
+    if not isinstance(parts, list) or not parts:
+        return None
+    texts = []
+    for part in parts:
+        if not isinstance(part, dict) or part.get("type") not in _TEXT_PART_TYPES or not isinstance(part.get("text"), str):
+            return None
+        texts.append(part["text"])
+    return "\n".join(texts)
+
+
+def flatten_text_content(body: dict) -> dict:
+    """Message content / tool output given as an array of text parts -> a plain string.
+
+    Codex always sends user messages as `[{"type": "input_text", "text": …}]`, while some gateways (the «rvyprivate»
+    Responses adapter behind 13.143.163.243, model glm-5.4-uncensored) answer that exact shape with 400
+    `rvyprivate: invalid request parameters` but take the same text as a string (OpenAI's own API takes both). Parts that
+    are not all text are left alone — `strip_images` has already replaced images in a proxied request, so in practice
+    every array becomes a string.
+    """
+    items = body.get("input")
+    if not isinstance(items, list):
+        return body
+    changed = False
+    out = []
+    for item in items:
+        if isinstance(item, dict):
+            if item.get("role") in ("user", "assistant", "system", "developer") and isinstance(item.get("content"), list):
+                text = _text_parts_text(item["content"])
+                if text is not None:
+                    item = {**item, "content": text}
+                    changed = True
+            elif item.get("type") == "function_call_output" and isinstance(item.get("output"), list):
+                text = _text_parts_text(item["output"])
+                if text is not None:
+                    item = {**item, "output": text}
+                    changed = True
+        out.append(item)
+    if not changed:
+        return body
+    return {**body, "input": out}
+
+
 @app.api_route("/compat/{token}/{path:path}", methods=["GET", "POST"])
 async def compat(token: str, path: str, request: Request) -> Response:
     conf = _compat.get(token)
@@ -1401,6 +1448,10 @@ async def compat(token: str, path: str, request: Request) -> Response:
             clean = strip_images(body)
             if clean is not body:
                 body = clean
+                content = json.dumps(body, ensure_ascii=False).encode()
+            flat = flatten_text_content(body)
+            if flat is not body:
+                body = flat
                 content = json.dumps(body, ensure_ascii=False).encode()
             if conf.flatten:
                 body, mapping = toolfold.unfold_request(body)
