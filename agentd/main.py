@@ -1264,6 +1264,83 @@ def fix_sse_line(line: str) -> str:
     return "data: " + json.dumps(event, ensure_ascii=False, separators=(",", ":"))
 
 
+def _sse_event_lines(event: dict) -> list[str]:
+    """The SSE block for one event, as lines without line endings (the last, empty line separates it from the next event)."""
+    return ["event: " + str(event["type"]), "data: " + json.dumps(event, ensure_ascii=False, separators=(",", ":")), ""]
+
+
+class SseRepair:
+    """Adds the standard Responses stream events a sparse gateway leaves out, which Codex 0.169 needs to show an answer.
+
+    The rvyprivate adapter (glm-5.4-uncensored) streams only `response.created`, `response.output_text.delta` and
+    `response.completed`; Codex reads those deltas and the usage but never receives `response.output_item.done` for the
+    assistant message, so the turn completes with tokens spent and no text in the chat. For every message item that
+    arrives without `response.output_item.added` this synthesizes the missing item/content/part/done events around the
+    upstream ones. A gateway that already sends them is passed through untouched (its ids are remembered in `added`/`done`).
+    """
+
+    def __init__(self) -> None:
+        self.added: set[str] = set()
+        self.done: set[str] = set()
+
+    def _add_item(self, item_id: str, output_index: int) -> list[str]:
+        if item_id in self.added:
+            return []
+        self.added.add(item_id)
+        return [
+            *_sse_event_lines({"type": "response.output_item.added", "output_index": output_index,
+                               "item": {"id": item_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}}),
+            *_sse_event_lines({"type": "response.content_part.added", "item_id": item_id, "output_index": output_index, "content_index": 0,
+                               "part": {"type": "output_text", "text": "", "annotations": []}}),
+        ]
+
+    def lines(self, line: str) -> list[str]:
+        """The lines to send for one upstream line, with any synthetic events placed before it."""
+        if not line.startswith("data:"):
+            return [line]
+        try:
+            event = json.loads(line[5:].strip())
+        except ValueError:
+            return [line]
+        if not isinstance(event, dict):
+            return [line]
+        etype = event.get("type")
+        before: list[str] = []
+        if etype == "response.output_item.added":
+            item = event.get("item")
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                self.added.add(item["id"])
+        elif etype == "response.output_item.done":
+            item = event.get("item")
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                self.done.add(item["id"])
+        elif etype == "response.output_text.delta":
+            item_id = event.get("item_id")
+            index = event.get("output_index")
+            if isinstance(item_id, str):
+                before += self._add_item(item_id, index if isinstance(index, int) else 0)
+        elif etype in _FINAL_EVENTS:
+            response = event.get("response")
+            output = response.get("output") if isinstance(response, dict) else None
+            if isinstance(output, list):
+                for index, item in enumerate(output):
+                    if not isinstance(item, dict) or item.get("type") != "message":
+                        continue
+                    item_id = item.get("id")
+                    if not isinstance(item_id, str) or item_id in self.done:
+                        continue
+                    before += self._add_item(item_id, index)
+                    text = "".join(part.get("text", "") for part in item.get("content") or []
+                                   if isinstance(part, dict) and isinstance(part.get("text"), str))
+                    before += _sse_event_lines({"type": "response.output_text.done", "item_id": item_id, "output_index": index,
+                                                "content_index": 0, "text": text})
+                    before += _sse_event_lines({"type": "response.content_part.done", "item_id": item_id, "output_index": index,
+                                                "content_index": 0, "part": {"type": "output_text", "text": text, "annotations": []}})
+                    before += _sse_event_lines({"type": "response.output_item.done", "output_index": index, "item": item})
+                    self.done.add(item_id)
+        return before + [line]
+
+
 def _input_item_text(item: dict) -> str:
     """The text of a Responses `input` message item, whichever shape its `content` came in."""
     content = item.get("content")
@@ -1478,11 +1555,14 @@ async def compat(token: str, path: str, request: Request) -> Response:
         return Response(body_bytes, status_code=reply.status_code, headers=out_headers)
 
     async def events():
+        repair = SseRepair()
         try:
             async for line in reply.aiter_lines():
                 if conf.fix_usage:
                     line = fix_sse_line(line)
-                yield toolfold.fold_sse_line(line, mapping) + "\n"
+                line = toolfold.fold_sse_line(line, mapping)
+                for part in repair.lines(line):
+                    yield part + "\n"
         finally:
             await reply.aclose()
             await client.aclose()

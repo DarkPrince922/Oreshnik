@@ -746,6 +746,80 @@ def test_a_gateways_stream_comes_through_with_a_complete_usage(agentd):
     assert done["input_tokens_details"] == {"cached_tokens": 0} and done["output_tokens_details"] == {"reasoning_tokens": 0}
 
 
+def _sse_types(text: str) -> list[str]:
+    return [json.loads(line[5:])["type"] for line in text.splitlines() if line.startswith("data:") and line[5:].strip().startswith("{")]
+
+
+def _message_item(item_id: str = "msg_1", text: str = "Привет") -> dict:
+    return {"id": item_id, "type": "message", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}
+
+
+def test_a_sparse_gateway_stream_gets_the_standard_item_events(agentd):
+    """The rvyprivate adapter streams only created/delta/completed; Codex 0.169 needs output_item.done to show the answer.
+    Without the synthesized events the turn completed with tokens spent and no text in the chat."""
+    seen: list = []
+    item = _message_item()
+    upstream = run_upstream([
+        "event: response.created", sse({"type": "response.created", "response": {"id": "r1", "output": [], "status": "in_progress"}}), "",
+        "event: response.output_text.delta", sse({"type": "response.output_text.delta", "content_index": 0, "delta": "Привет", "item_id": "msg_1", "output_index": 0}), "",
+        "event: response.completed", sse({"type": "response.completed", "response": {"id": "r1", "output": [item], "output_text": "Привет",
+                                                "status": "completed", "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}}}), "",
+    ], seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json={"model": "m", "input": []}, timeout=20)
+    finally:
+        upstream.shutdown()
+    types = _sse_types(r.text)
+    assert types == ["response.created", "response.output_item.added", "response.content_part.added", "response.output_text.delta",
+                     "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.completed"]
+    done = next(json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:") and '"response.output_item.done"' in line)
+    assert done["item"] == item and done["output_index"] == 0
+
+
+def test_a_complete_gateway_stream_is_not_duplicated(agentd):
+    seen: list = []
+    item = _message_item()
+    upstream = run_upstream([
+        "event: response.created", sse({"type": "response.created", "response": {"id": "r1", "output": []}}), "",
+        "event: response.output_item.added", sse({"type": "response.output_item.added", "output_index": 0,
+                                                  "item": {"id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress", "content": []}}), "",
+        "event: response.content_part.added", sse({"type": "response.content_part.added", "item_id": "msg_1", "output_index": 0, "content_index": 0,
+                                                    "part": {"type": "output_text", "text": "", "annotations": []}}), "",
+        "event: response.output_text.delta", sse({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "Привет"}), "",
+        "event: response.output_item.done", sse({"type": "response.output_item.done", "output_index": 0, "item": item}), "",
+        "event: response.completed", sse({"type": "response.completed", "response": {"id": "r1", "output": [item], "status": "completed",
+                                                "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}}}), "",
+    ], seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json={"model": "m", "input": []}, timeout=20)
+    finally:
+        upstream.shutdown()
+    types = _sse_types(r.text)
+    assert types.count("response.output_item.added") == 1 and types.count("response.output_item.done") == 1
+    assert types.count("response.output_text.done") == 0 and types[-1] == "response.completed"
+
+
+def test_a_final_response_item_that_was_never_streamed_still_gets_done_events(agentd):
+    seen: list = []
+    item = _message_item()
+    upstream = run_upstream([
+        "event: response.created", sse({"type": "response.created", "response": {"id": "r1", "output": []}}), "",
+        "event: response.completed", sse({"type": "response.completed", "response": {"id": "r1", "output": [item], "status": "completed",
+                                                "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}}}), "",
+    ], seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json={"model": "m", "input": []}, timeout=20)
+    finally:
+        upstream.shutdown()
+    types = _sse_types(r.text)
+    assert types == ["response.created", "response.output_item.added", "response.content_part.added", "response.output_text.done",
+                     "response.content_part.done", "response.output_item.done", "response.completed"]
+
+
 def test_a_system_message_in_the_middle_is_folded_into_instructions(agentd):
     """Codex after a context compaction rebuilds its history with the developer spec mid-list; Qwen's template (via
     llama.cpp) answers such a request with HTTP 500 "System message must be at the beginning", and Codex masks it as
