@@ -1181,3 +1181,94 @@ def test_long_mcp_tool_names_are_shortened_without_clashing():
 
     a, b = toolfold.flat_name("mcp__server", "x" * 80), toolfold.flat_name("mcp__server", "x" * 79 + "y")
     assert len(a) == len(b) == 64 and a != b and toolfold.flat_name("mcp__s", "t") == "mcp__s__t"
+
+
+def test_a_responses_request_becomes_a_chat_completions_request(agentd):
+    body = {
+        "model": "glm-5.4-uncensored",
+        "instructions": "spec",
+        "input": [
+            {"type": "message", "role": "user", "content": "go"},
+            {"type": "message", "role": "assistant", "content": "ok"},
+            {"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "file"},
+            {"type": "message", "role": "user", "content": "now what"},
+        ],
+        "tools": [
+            {"type": "function", "name": "exec_command", "description": "run", "parameters": {"type": "object"}},
+            {"type": "web_search"},
+        ],
+        "tool_choice": "auto",
+        "parallel_tool_calls": True,
+    }
+    chat = agentd.module.chat_request(body)
+    assert chat["model"] == "glm-5.4-uncensored" and chat["stream"] is True and chat["stream_options"] == {"include_usage": True}
+    assert chat["messages"] == [
+        {"role": "system", "content": "spec"},
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "ok", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "file"},
+        {"role": "user", "content": "now what"},
+    ]
+    assert chat["tools"] == [{"type": "function", "function": {"name": "exec_command", "description": "run", "parameters": {"type": "object"}}}]
+    assert chat["tool_choice"] == "auto" and chat["parallel_tool_calls"] is True
+
+
+def test_a_chat_stream_back_becomes_responses_events(agentd):
+    seen: list = []
+    lines = [
+        sse({"choices": [{"delta": {"role": "assistant", "reasoning_content": "think"}}]}), "",
+        sse({"choices": [{"delta": {"content": "При"}}]}), "",
+        sse({"choices": [{"delta": {"content": "вет"}}]}), "",
+        sse({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13,
+             "prompt_tokens_details": {"cached_tokens": 2}, "completion_tokens_details": {"reasoning_tokens": 1}}}), "",
+        "data: [DONE]", "",
+    ]
+    upstream = run_upstream(lines, seen)
+    try:
+        agentd.module._compat["tok"] = agentd.module.Compat(f"http://127.0.0.1:{upstream.server_address[1]}/v1", chat=True)
+        r = httpx.post(f"{agentd.url}/compat/tok/responses", json={"model": "m", "input": [{"role": "user", "content": "hi"}]}, timeout=20)
+    finally:
+        upstream.shutdown()
+    assert seen[0]["path"] == "/v1/chat/completions"
+    assert seen[0]["body"]["messages"] == [{"role": "user", "content": "hi"}] and seen[0]["body"]["stream"] is True
+    types = _sse_types(r.text)
+    assert types == ["response.created", "response.output_item.added", "response.content_part.added", "response.output_text.delta",
+                     "response.output_text.delta", "response.output_text.done", "response.content_part.done", "response.output_item.done",
+                     "response.completed"]
+    events = [json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:") and line[5:].strip().startswith("{")]
+    deltas = [e["delta"] for e in events if e["type"] == "response.output_text.delta"]
+    assert deltas == ["При", "вет"]
+    done = next(e for e in events if e["type"] == "response.completed")["response"]
+    assert done["output"][0]["content"][0]["text"] == "Привет" and done["output_text"] == "Привет"
+    assert done["usage"]["input_tokens"] == 9 and done["usage"]["output_tokens"] == 4 and done["usage"]["total_tokens"] == 13
+    assert done["usage"]["input_tokens_details"] == {"cached_tokens": 2}
+    assert done["usage"]["output_tokens_details"] == {"reasoning_tokens": 1}
+    assert "think" not in r.text
+
+
+def test_a_chat_tool_call_stream_becomes_a_namespaced_function_call(agentd):
+    stream = agentd.module.ChatResponsesStream("m", {"mcp__srv__run": ("mcp__srv", "run")})
+    out: list[str] = []
+    for line in [
+        sse({"choices": [{"delta": {"content": "сейчас"}}]}),
+        sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                                     "function": {"name": "mcp__srv__run", "arguments": ""}}]}}]}),
+        sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"cmd\":"}}]}}]}),
+        sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"echo hi\"}"}}]}}]}),
+        "data: [DONE]",
+    ]:
+        out += stream.feed(line)
+    events = [json.loads(line[5:]) for line in out if line.startswith("data:")]
+    types = [e["type"] for e in events]
+    assert types == ["response.output_item.added", "response.content_part.added", "response.output_text.delta",
+                     "response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.delta",
+                     "response.output_text.done", "response.content_part.done", "response.output_item.done",
+                     "response.function_call_arguments.done", "response.output_item.done", "response.completed"]
+    added = next(e for e in events if e["type"] == "response.output_item.added" and e["item"]["type"] == "function_call")["item"]
+    assert added["namespace"] == "mcp__srv" and added["name"] == "run" and added["call_id"] == "call_1"
+    done = events[-1]["response"]["output"]
+    assert done[0]["type"] == "message" and done[0]["content"][0]["text"] == "сейчас"
+    assert done[1]["type"] == "function_call" and done[1]["namespace"] == "mcp__srv" and done[1]["name"] == "run"
+    assert done[1]["arguments"] == '{"cmd":"echo hi"}'

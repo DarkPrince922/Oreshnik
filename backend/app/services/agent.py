@@ -65,6 +65,22 @@ def endpoint_for(profile: LLMProfile, model: str | None = None) -> tuple[str, st
     return RESPONSES_BASE_URLS[profile.provider], model
 
 
+def chat_completions_bridge(profile: LLMProfile, model: str | None = None) -> bool:
+    """Whether Codex should reach this gateway through the compat proxy's chat-completions bridge.
+
+    The rvyprivate Responses adapter (e.g. the glm-5.4 VIP gateway) accepts the Responses request but does not run tool
+    calls: the model's call comes back as an assistant text message, so Codex never executes anything. The same gateway
+    does return proper tool_calls on /chat/completions (which Strix already uses for custom profiles). The list of such
+    gateways is the setting `AGENT_CHAT_GATEWAYS` — model names or base_url fragments, comma-separated.
+    """
+    entries = [entry.strip() for entry in settings.agent_chat_gateways.split(",") if entry.strip()]
+    if not entries or profile.provider != Provider.custom:
+        return False
+    name = model or profile.model
+    base_url = profile.base_url or ""
+    return any(entry == name or entry in base_url for entry in entries)
+
+
 def function_tools_only(profile: LLMProfile) -> bool:
     """Whether to offer the model plain function tools only from the start. The default is No: send the full Codex tool set (sub-agents,
     web search, …) to every profile, exactly like the stock Codex CLI — many gateways (DeepSeek and others) handle it. A gateway that
@@ -249,7 +265,7 @@ def forget_session(user_id: int, key: str, runner_id: int | None = None) -> None
 
 def stream_turn(
     *, user_id: int, key: str, prompt: str, thread_id: str | None, base_url: str, model: str, api_key: str, function_tools_only: bool = False,
-    normalize_responses: bool = False, action: str = "message", instructions: str | None = None, effort: str | None = None,
+    normalize_responses: bool = False, chat_completions: bool = False, action: str = "message", instructions: str | None = None, effort: str | None = None,
     approval_mode: str = "auto", review_target: dict | None = None, revert_before: str | None = None, applied_instructions: str | None = None,
     web_search: str = "auto", goals: bool = False, goal_budget: int | None = None, skills: list[dict] | None = None, skills_digest: str = "",
     mcp_servers: list[dict] | None = None, listener_token: str | None = None, panel_url: str | None = None,
@@ -260,7 +276,7 @@ def stream_turn(
         "session_key": key, "action": action, "prompt": prompt, "thread_id": thread_id, "model": model, "base_url": base_url,
         "api_key": api_key, "timeout_seconds": settings.agent_turn_timeout_seconds,
         "context_window": context_window, "require_existing_thread": require_existing_thread,
-        "function_tools_only": function_tools_only, "normalize_responses": normalize_responses,
+        "function_tools_only": function_tools_only, "normalize_responses": normalize_responses, "chat_completions": chat_completions,
         "instructions": instructions, "applied_instructions": applied_instructions, "effort": effort, "approval_mode": approval_mode,
         "review_target": review_target, "revert_before": revert_before,
         "web_search": web_search, "goals": goals, "goal_budget": goal_budget,
@@ -384,6 +400,7 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
             raise skills_error
         base_url, model = endpoint_for(profile, chosen_model)
         api_key = decrypt(profile.api_key_enc)
+        chat_bridge = chat_completions_bridge(profile, model)
         context_window = vast.CONTEXT_TOKENS if profile.codex_only else None
         if profile.codex_only and effort is None:
             effort = vast.REASONING_EFFORT
@@ -398,13 +415,13 @@ def run_turn(db_factory: Callable[[], Session], session_id: int, prompt: str, ac
             listener_token = create_listener_token(session_id, key, user_id, settings.agent_turn_timeout_seconds + 120)
             panel_url = settings.panel_internal_url
         for attempt in (1, 2):
-            only_functions = forced_functions or function_tools_only(profile)
+            only_functions = forced_functions or function_tools_only(profile) or chat_bridge
             error = None
             refused = False
             for event in stream_turn(
                 user_id=user_id, key=key, prompt=prompt, thread_id=thread_id, base_url=base_url, model=model, api_key=api_key, action=action,
                 context_window=context_window, require_existing_thread=require_existing_thread,
-                function_tools_only=only_functions, normalize_responses=normalize_responses(profile),
+                function_tools_only=only_functions, normalize_responses=normalize_responses(profile), chat_completions=chat_bridge,
                 instructions=instructions, applied_instructions=applied_instructions, effort=effort, approval_mode=approval_mode,
                 review_target=extra.get("review_target"), revert_before=extra.get("revert_before"),
                 web_search=web_search, goals=goals, goal_budget=extra.get("goal_budget"),

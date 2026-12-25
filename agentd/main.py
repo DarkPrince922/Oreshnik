@@ -171,6 +171,9 @@ class Turn(BaseModel):
     # Route Codex's requests through the compat proxy below, which completes the `usage` of the final stream event. Some gateways leave
     # `cached_tokens` out and Codex then treats the finished answer as a dropped stream: it asks again up to 5 times and fails.
     normalize_responses: bool = False
+    # The gateway's Responses API is incomplete (drops tool calls): talk to its chat completions endpoint instead and
+    # translate the stream back into Responses events (see ChatResponsesStream).
+    chat_completions: bool = False
     instructions: str | None = Field(default=None, max_length=24_000)   # the session's own system prompt (Codex "developer instructions") plus the panel's own note (the user's part is capped at 20 000 by the panel)
     # What the conversation already has as instructions (the panel remembers it). Codex ignores new developer instructions on a thread that
     # exists, so a change is handed over inside the next message instead (see `instructions_notice`).
@@ -324,6 +327,7 @@ class Compat:
     upstream: str
     fix_usage: bool = True
     flatten: bool = False
+    chat: bool = False
 
 
 _compat: dict[str, Compat] = {}   # compat proxy: unguessable token -> its settings
@@ -490,7 +494,8 @@ def mcp_env(servers: list[McpIn]) -> dict[str, str]:
 def fingerprint(turn: Turn) -> str:
     """Process settings include the endpoint, key, model and tools. A change restarts it. (Not the system prompt:
     a thread that exists keeps the one it was started with, however often the process is restarted.)"""
-    raw = json.dumps([turn.base_url, turn.api_key, turn.model, turn.context_window, turn.function_tools_only, turn.normalize_responses, turn.web_search, turn.goals,
+    raw = json.dumps([turn.base_url, turn.api_key, turn.model, turn.context_window, turn.function_tools_only, turn.normalize_responses,
+                      turn.chat_completions, turn.web_search, turn.goals,
                       turn.skills_digest, [m.model_dump() for m in turn.mcp_servers]])
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -531,10 +536,10 @@ async def ensure_server(session: Session, turn: Turn) -> None:
     await _stop_server(session)
     await _make_room()
     base_url = turn.base_url
-    if turn.normalize_responses or (turn.function_tools_only and turn.mcp_servers):
+    if turn.normalize_responses or turn.chat_completions or (turn.function_tools_only and turn.mcp_servers):
         session.compat_token = secrets.token_urlsafe(16)
         _compat[session.compat_token] = Compat(turn.base_url.rstrip("/"), fix_usage=turn.normalize_responses,
-                                               flatten=turn.function_tools_only)
+                                               flatten=turn.function_tools_only or turn.chat_completions, chat=turn.chat_completions)
         base_url = f"http://127.0.0.1:{PORT}/compat/{session.compat_token}"
     # The callbacks know which process they belong to: a process being replaced may still report (its own exit, a last notification)
     # while the next one already serves a turn, and that must not reach the new turn.
@@ -1504,6 +1509,223 @@ def flatten_text_content(body: dict) -> dict:
     return {**body, "input": out}
 
 
+def _content_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for part in value:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+            elif isinstance(part, str):
+                parts.append(part)
+        return "\n".join(parts)
+    return "" if value is None else str(value)
+
+
+def chat_request(body: dict) -> dict:
+    """A Responses request turned into a chat-completions one (messages, function tools, tool_choice)."""
+    messages: list[dict] = []
+    instructions = body.get("instructions")
+    if isinstance(instructions, str) and instructions.strip():
+        messages.append({"role": "system", "content": instructions})
+    items = body.get("input")
+    if isinstance(items, str):
+        messages.append({"role": "user", "content": items})
+    elif isinstance(items, list):
+        pending_calls: list[dict] = []
+
+        def flush_calls() -> None:
+            nonlocal pending_calls
+            if not pending_calls:
+                return
+            if messages and messages[-1].get("role") == "assistant" and not messages[-1].get("tool_calls"):
+                messages[-1]["tool_calls"] = pending_calls
+            else:
+                messages.append({"role": "assistant", "content": None, "tool_calls": pending_calls})
+            pending_calls = []
+
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "function_call":
+                call_id = item.get("call_id") or item.get("id") or ("call_" + secrets.token_hex(8))
+                pending_calls.append({"id": str(call_id), "type": "function",
+                                      "function": {"name": str(item.get("name") or ""), "arguments": str(item.get("arguments") or "")}})
+                continue
+            flush_calls()
+            if item_type == "function_call_output":
+                messages.append({"role": "tool", "tool_call_id": str(item.get("call_id") or ""), "content": _content_text(item.get("output"))})
+                continue
+            role = item.get("role")
+            if role in ("user", "assistant", "system", "developer") or item_type == "message":
+                chat_role = "system" if role in ("system", "developer") else (role or "user")
+                messages.append({"role": chat_role, "content": _content_text(item.get("content"))})
+        flush_calls()
+    out: dict[str, Any] = {"model": body.get("model"), "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
+    tools = body.get("tools")
+    if isinstance(tools, list):
+        chat_tools = []
+        for tool in tools:
+            if not isinstance(tool, dict) or tool.get("type") != "function" or not tool.get("name"):
+                continue
+            function: dict[str, Any] = {"name": str(tool["name"])}
+            if isinstance(tool.get("description"), str):
+                function["description"] = tool["description"]
+            if isinstance(tool.get("parameters"), dict):
+                function["parameters"] = tool["parameters"]
+            chat_tools.append({"type": "function", "function": function})
+        if chat_tools:
+            out["tools"] = chat_tools
+            choice = body.get("tool_choice")
+            if isinstance(choice, str) and choice in ("auto", "required", "none"):
+                out["tool_choice"] = choice
+            elif isinstance(choice, dict) and choice.get("type") == "function" and choice.get("name"):
+                out["tool_choice"] = {"type": "function", "function": {"name": str(choice["name"])}}
+            if isinstance(body.get("parallel_tool_calls"), bool):
+                out["parallel_tool_calls"] = body["parallel_tool_calls"]
+    if isinstance(body.get("max_output_tokens"), int):
+        out["max_tokens"] = body["max_output_tokens"]
+    return out
+
+
+class ChatResponsesStream:
+    """Chat-completions chunks (and tool_calls) turned into the Responses SSE events Codex understands."""
+
+    def __init__(self, model: str, mapping: dict[str, tuple[str, str]] | None = None) -> None:
+        self.model = model
+        self.mapping = mapping or {}
+        self.response_id = "resp_" + secrets.token_hex(12)
+        self.created_at = int(time.time())
+        self.next_index = 0
+        self.items: dict[int, dict] = {}
+        self.message_index: int | None = None
+        self.message_id: str | None = None
+        self.message_text: list[str] = []
+        self.message_open = False
+        self.tool_calls: dict[int, dict] = {}
+        self.upstream_usage: dict | None = None
+        self.finished = False
+        self.failed = False
+
+    def start_lines(self) -> list[str]:
+        response = {"id": self.response_id, "object": "response", "created_at": self.created_at,
+                    "status": "in_progress", "model": self.model, "output": []}
+        return _sse_event_lines({"type": "response.created", "response": response})
+
+    def _open_message(self) -> list[str]:
+        if self.message_open:
+            return []
+        self.message_index = self.next_index
+        self.next_index += 1
+        self.message_id = "msg_" + secrets.token_hex(8)
+        self.message_open = True
+        return [
+            *_sse_event_lines({"type": "response.output_item.added", "output_index": self.message_index,
+                               "item": {"id": self.message_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}}),
+            *_sse_event_lines({"type": "response.content_part.added", "item_id": self.message_id, "output_index": self.message_index,
+                               "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}}),
+        ]
+
+    def _tool_call(self, tc: dict) -> list[str]:
+        lines: list[str] = []
+        index = tc.get("index") if isinstance(tc.get("index"), int) else 0
+        function = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        if index not in self.tool_calls:
+            call_id = tc.get("id") or ("call_" + secrets.token_hex(8))
+            name = str(function.get("name") or "")
+            namespace = None
+            if name in self.mapping:
+                namespace, name = self.mapping[name]
+            out_index = self.next_index
+            self.next_index += 1
+            item_id = "fc_" + secrets.token_hex(8)
+            item: dict[str, Any] = {"id": item_id, "type": "function_call", "status": "in_progress",
+                                    "call_id": str(call_id), "name": name, "arguments": ""}
+            if namespace:
+                item["namespace"] = namespace
+            self.tool_calls[index] = {"item": item, "item_id": item_id, "output_index": out_index, "arguments": []}
+            lines += _sse_event_lines({"type": "response.output_item.added", "output_index": out_index, "item": item})
+        entry = self.tool_calls[index]
+        arguments = function.get("arguments")
+        if isinstance(arguments, str) and arguments:
+            entry["arguments"].append(arguments)
+            lines += _sse_event_lines({"type": "response.function_call_arguments.delta", "item_id": entry["item_id"],
+                                       "output_index": entry["output_index"], "delta": arguments})
+        return lines
+
+    def feed(self, line: str) -> list[str]:
+        if self.finished or not line.startswith("data:"):
+            return []
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            return self.finish()
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            return []
+        if not isinstance(chunk, dict):
+            return []
+        if isinstance(chunk.get("error"), dict) or isinstance(chunk.get("error"), str):
+            self.failed = self.finished = True
+            return _sse_event_lines({"type": "response.failed", "response": {"id": self.response_id, "status": "failed", "error": chunk["error"]}})
+        if isinstance(chunk.get("usage"), dict):
+            self.upstream_usage = chunk["usage"]
+        lines: list[str] = []
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices:
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+            content = delta.get("content")
+            if isinstance(content, str) and content:
+                lines += self._open_message()
+                self.message_text.append(content)
+                lines += _sse_event_lines({"type": "response.output_text.delta", "item_id": self.message_id,
+                                           "output_index": self.message_index, "content_index": 0, "delta": content})
+            tool_calls = delta.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if isinstance(tc, dict):
+                        lines += self._tool_call(tc)
+        return lines
+
+    def finish(self) -> list[str]:
+        if self.finished:
+            return []
+        self.finished = True
+        lines: list[str] = []
+        if self.message_open:
+            text = "".join(self.message_text)
+            item = {"id": self.message_id, "type": "message", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}]}
+            lines += _sse_event_lines({"type": "response.output_text.done", "item_id": self.message_id, "output_index": self.message_index,
+                                       "content_index": 0, "text": text})
+            lines += _sse_event_lines({"type": "response.content_part.done", "item_id": self.message_id, "output_index": self.message_index,
+                                       "content_index": 0, "part": {"type": "output_text", "text": text, "annotations": []}})
+            lines += _sse_event_lines({"type": "response.output_item.done", "output_index": self.message_index, "item": item})
+            self.items[self.message_index] = item
+        for entry in sorted(self.tool_calls.values(), key=lambda e: e["output_index"]):
+            arguments = "".join(entry["arguments"])
+            item = {**entry["item"], "status": "completed", "arguments": arguments}
+            lines += _sse_event_lines({"type": "response.function_call_arguments.done", "item_id": entry["item_id"],
+                                       "output_index": entry["output_index"], "arguments": arguments})
+            lines += _sse_event_lines({"type": "response.output_item.done", "output_index": entry["output_index"], "item": item})
+            self.items[entry["output_index"]] = item
+        output = [self.items[index] for index in sorted(self.items)]
+        usage = dict(self.upstream_usage) if isinstance(self.upstream_usage, dict) else {}
+        if "input_tokens_details" not in usage and isinstance(usage.get("prompt_tokens_details"), dict):
+            usage["input_tokens_details"] = {"cached_tokens": _count(usage["prompt_tokens_details"].get("cached_tokens"))}
+        if "output_tokens_details" not in usage and isinstance(usage.get("completion_tokens_details"), dict):
+            usage["output_tokens_details"] = {"reasoning_tokens": _count(usage["completion_tokens_details"].get("reasoning_tokens"))}
+        usage = fix_usage(usage)
+        text = "".join(self.message_text) if self.message_open else ""
+        response = {"id": self.response_id, "object": "response", "created_at": self.created_at, "status": "completed",
+                    "model": self.model, "output": output, "output_text": text, "usage": usage}
+        lines += _sse_event_lines({"type": "response.completed", "response": response})
+        return lines
+
+
 @app.api_route("/compat/{token}/{path:path}", methods=["GET", "POST"])
 async def compat(token: str, path: str, request: Request) -> Response:
     conf = _compat.get(token)
@@ -1512,6 +1734,8 @@ async def compat(token: str, path: str, request: Request) -> Response:
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
     content = await request.body()
     mapping: dict[str, tuple[str, str]] = {}
+    chat_mode = False
+    chat_model = ""
     if content and "json" in request.headers.get("content-type", "json"):
         try:
             body = json.loads(content)
@@ -1530,12 +1754,17 @@ async def compat(token: str, path: str, request: Request) -> Response:
             if flat is not body:
                 body = flat
                 content = json.dumps(body, ensure_ascii=False).encode()
-            if conf.flatten:
+            if conf.flatten or conf.chat:
                 body, mapping = toolfold.unfold_request(body)
                 content = json.dumps(body, ensure_ascii=False).encode()
+            if conf.chat and request.method == "POST" and path.rstrip("/").endswith("responses"):
+                chat_mode = True
+                chat_model = str(body.get("model") or "")
+                content = json.dumps(chat_request(body), ensure_ascii=False).encode()
     client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None))
+    upstream_url = f"{conf.upstream}/chat/completions" if chat_mode else f"{conf.upstream}/{path}"
     upstream_request = client.build_request(
-        request.method, f"{conf.upstream}/{path}", params=request.query_params, headers=headers, content=content
+        request.method, upstream_url, params=None if chat_mode else request.query_params, headers=headers, content=content
     )
     try:
         reply = await client.send(upstream_request, stream=True)
@@ -1557,6 +1786,16 @@ async def compat(token: str, path: str, request: Request) -> Response:
     async def events():
         repair = SseRepair()
         try:
+            if chat_mode:
+                chat_stream = ChatResponsesStream(chat_model, mapping)
+                for part in chat_stream.start_lines():
+                    yield part + "\n"
+                async for line in reply.aiter_lines():
+                    for part in chat_stream.feed(line):
+                        yield part + "\n"
+                for part in chat_stream.finish():
+                    yield part + "\n"
+                return
             async for line in reply.aiter_lines():
                 if conf.fix_usage:
                     line = fix_sse_line(line)

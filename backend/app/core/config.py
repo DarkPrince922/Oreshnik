@@ -223,6 +223,10 @@ class Settings(BaseSettings):
     agent_tools: str = "auto"
     # Complete the usage numbers in a gateway's final stream event (see agentd's compat proxy). Never applied to OpenAI itself.
     agent_response_fix: bool = True
+    # Codex gateways that must be spoken to as chat completions (comma-separated model names or base_url fragments): their
+    # OpenAI Responses adapter drops tool calls (turns them into plain text). The agent's compat proxy converts Responses to
+    # chat completions and back, keeping function/tool calls.
+    agent_chat_gateways: str = ""
     # A goal makes the agent work by itself, turn after turn: the token budget one goal may get at most (the user picks a number up to this).
     agent_goal_max_tokens: int = Field(default=5_000_000, ge=10_000, le=50_000_000)
     # A turn whose worker has not stored an event for this long is given up on.
